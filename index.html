@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Premier Manager 26/27</title>
+<meta name="description" content="A football management game set in the 2026/27 Premier League with real clubs and players. You manage a club through a 38-match season: pick tactics and lineups, watch live text commentary, buy and sell players, negotiate contracts and build a dynasty across seasons. It has a dark pitch-green look with chalk-white type and floodlight-yellow buttons, made for phones. Similar to Football Manager or Championship Manager.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Premier Mgr">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0c2b20">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eeece4,#0c2b20);--card:light-dark(#fffefa,#133a2c);--card2:light-dark(#f6f4ec,#0f3125);--ink:light-dark(#10261d,#f2f0e6);--mute:light-dark(#5a6a62,#a3b8ad);--line:light-dark(#d9d5c8,#245442);--acc:#ffd43b;--accink:#1d1a05;--good:light-dark(#18864f,#43d08a);--bad:light-dark(#c62f35,#ff6b6f);--warn:light-dark(#a86200,#f5b544);--pitch:#1e7a49;--pitch2:#1a6d41}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+h1,h2,h3,.cond{font-family:"Barlow Condensed",Barlow,sans-serif;line-height:1.05;margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#app{max-width:680px;margin:0 auto;min-height:100vh;padding:0 0 calc(76px + env(safe-area-inset-bottom))}
+.livewrap{padding-top:calc(env(safe-area-inset-top) + 14px)}
+.top{position:sticky;top:0;z-index:5;background:var(--bg);padding:calc(env(safe-area-inset-top) + 10px) 16px 10px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center}
+.top .t1{font-family:"Barlow Condensed";font-weight:700;font-size:20px;line-height:1.1}
+.top .t2{font-size:13px;color:var(--mute)}
+.top .grow{flex:1}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:13px;padding:2px 8px;border-radius:999px;background:var(--card2);border:1px solid var(--line);white-space:nowrap}
+.wrap{padding:14px 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:0 0 12px}
+.card h3{font-size:20px;margin-bottom:8px}
+.muted{color:var(--mute)}.small{font-size:13px}.good{color:var(--good)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:var(--card2);font-weight:600}
+.btn.pri{background:var(--acc);color:var(--accink);border-color:transparent}
+.btn.dang{color:var(--bad)}
+.btn.block{width:100%}
+.btn:disabled{opacity:.45}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.list{display:flex;flex-direction:column}
+.li{display:flex;align-items:center;gap:10px;padding:10px 4px;border-bottom:1px solid var(--line);min-height:48px;background:none;border-left:0;border-right:0;border-top:0;text-align:start;width:100%}
+.li:last-child{border-bottom:0}
+.li .main{flex:1}
+.li .nm{display:block;font-weight:600;line-height:1.2}
+.li .sub{display:block;font-size:13px;color:var(--mute);line-height:1.3;margin-top:2px}
+.ovr{font-family:"Barlow Condensed";font-weight:700;font-size:20px;min-width:34px;text-align:center;border-radius:8px;padding:1px 4px}
+.o5{background:#7c3aed;color:#fff}.o4{background:#1f9d5c;color:#fff}.o3{background:#3fb66f;color:#06210f}.o2{background:#e8c547;color:#2a2102}.o1{background:#9aa59f;color:#121}
+.crest{display:inline-grid;place-items:center;border-radius:50%;font-family:"Barlow Condensed";font-weight:700;flex:none;border:3px solid}
+.nav{position:fixed;bottom:0;left:0;right:0;z-index:6;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom)}
+.nav button{background:none;border:0;min-height:58px;font-size:12px;font-weight:600;color:var(--mute);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.nav button.on{color:var(--ink)}
+.nav button.on svg{color:var(--acc)}
+.nav svg{width:24px;height:24px}
+.seg{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;margin-bottom:10px}
+.seg button{flex:none;min-height:40px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);font-weight:600;font-size:14px}
+.seg button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.bar{height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--good);border-radius:99px}
+.odds{display:flex;height:30px;border-radius:9px;overflow:hidden;font-size:13px;font-weight:600}
+.odds span{display:grid;place-items:center;min-width:0}
+input[type=text],input[type=number],select,textarea{width:100%;min-height:44px;font-size:16px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card2)}
+textarea{min-height:110px;font-size:13px}
+label.f{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{min-height:44px;padding:6px 12px;border-radius:12px;border:1px solid var(--line);background:var(--card2);text-align:start}
+.chip.on{border-color:var(--acc);box-shadow:inset 0 0 0 2px var(--acc)}
+table.t{width:100%;border-collapse:collapse;font-size:14px}
+table.t th{font-weight:600;color:var(--mute);text-align:end;padding:6px 4px;font-size:12px}
+table.t td{padding:7px 4px;border-top:1px solid var(--line);text-align:end;white-space:nowrap}
+table.t td.l,table.t th.l{text-align:start;white-space:normal}
+table.t tr.me td{background:color-mix(in srgb,var(--acc) 22%,transparent)}
+.scroll{overflow-x:auto}
+.kv{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 12px;font-size:14px}
+.kv div:nth-child(odd){color:var(--mute)}
+.stat{font-family:"Barlow Condensed";font-weight:700;font-size:30px;line-height:1}
+.sheet-bg{position:fixed;inset:0;z-index:20;background:rgb(0 0 0/.5);display:flex;align-items:flex-end;justify-content:center}
+.sheet{background:var(--card);color:var(--ink);width:100%;max-width:680px;max-height:88vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom));animation:up .18s ease-out}
+.sheet h2{font-size:26px;margin:0 0 10px;padding-right:44px}
+.sheet .x{position:sticky;top:0;float:right;margin:-6px -6px 0 0;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--card2);font-size:20px}
+@keyframes up{from{transform:translateY(30px);opacity:.5}to{transform:none;opacity:1}}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(88px + env(safe-area-inset-bottom));z-index:30;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:600;max-width:90vw;text-align:center}
+.pitch{position:relative;aspect-ratio:68/88;border-radius:14px;background:repeating-linear-gradient(180deg,var(--pitch) 0 11.1%,var(--pitch2) 11.1% 22.2%);border:2px solid #e9f5ec;overflow:hidden;margin-bottom:12px}
+.pitch::before{content:"";position:absolute;left:22%;right:22%;bottom:-2px;height:15%;border:2px solid rgb(255 255 255/.55);border-bottom:0}
+.pitch::after{content:"";position:absolute;left:-2px;right:-2px;top:0;height:0;border-top:2px solid rgb(255 255 255/.55);top:-1px}
+.pitch .cc{position:absolute;left:50%;top:0;width:26%;aspect-ratio:1;border:2px solid rgb(255 255 255/.5);border-radius:50%;transform:translate(-50%,-50%)}
+.pchip{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:2px;background:none;border:0;color:#fff;width:24%;min-height:44px}
+.pchip b{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:#f7f5ee;color:#0c2b20;font-family:"Barlow Condensed";font-size:18px;box-shadow:0 2px 6px rgb(0 0 0/.35);border:3px solid var(--ring,#f7f5ee)}
+.pchip span{font-size:12px;font-weight:600;line-height:1.1;text-shadow:0 1px 3px rgb(0 0 0/.8);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pchip em{font-style:normal;font-size:11px;opacity:.85}
+.score{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px;text-align:center}
+.score .big{font-family:"Barlow Condensed";font-weight:700;font-size:52px;line-height:1;letter-spacing:1px}
+.score .tm{font-weight:600;font-size:14px;line-height:1.2;display:flex;flex-direction:column;align-items:center;gap:6px}
+.feed{display:flex;flex-direction:column;gap:0;max-height:52vh;overflow:auto}
+.ev{display:flex;gap:10px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:15px;line-height:1.35}
+.ev .mn{font-family:"Barlow Condensed";font-weight:700;min-width:30px;color:var(--mute)}
+.ev.goal{font-weight:700}.ev.goal.me{color:var(--good)}.ev.goal.them{color:var(--bad)}
+.ev .ic{width:14px;flex:none;margin-top:4px;height:14px;border-radius:3px}
+.ev.chance{color:var(--mute)}
+.hero{padding:calc(env(safe-area-inset-top) + 28px) 18px 28px;background:radial-gradient(120% 80% at 50% 0%,#2a8a57 0,#0c2b20 70%);color:#f2f0e6;border-radius:0 0 22px 22px;position:relative;overflow:hidden}
+.hero h1{font-size:52px;font-weight:700}
+.hero p{color:#cfe3d7;max-width:32em}
+.loadmsg{padding:40px 20px;text-align:center;color:var(--mute)}
+</style>
+<div id="app">
+  <div class="hero">
+    <h1>Premier Manager 26/27</h1>
+    <p>Loading the Premier League…</p>
+  </div>
+</div>
+<script src="data.js"></script>
+<script src="engine.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
