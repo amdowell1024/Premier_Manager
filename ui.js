@@ -16,9 +16,9 @@ const COLORS = {
 };
 function crest(k, size) {
   size = size || 36;
-  const [a, b] = COLORS[k] || ["#666", "#fff"];
-  const light = ["#ffffff", "#f5a12d", "#59cbe8", "#6cabdd", "#fdb913"].includes(a);
-  return `<span class="crest" style="width:${size}px;height:${size}px;background:${a};border-color:${b};color:${light ? "#111" : "#fff"};font-size:${Math.round(size * .36)}px">${esc(k)}</span>`;
+  const [a, b] = COLORS[k] || clubColours(k) || ["#666", "#fff"];
+  const light = ["#ffffff", "#f5a12d", "#59cbe8", "#6cabdd", "#fdb913", "#ffd500", "#ffe500", "#ffed00", "#fff200", "#fbee23", "#ffe667", "#fde100", "#ffd200", "#87ceeb", "#8ac3ee", "#87d8f7", "#88d1f1", "#5aa9e6", "#2faee0", "#ffd700", "#f2b035", "#f68712", "#f78f1e", "#f58220"].includes(a);
+  return `<span class="crest" style="width:${size}px;height:${size}px;background:${a};border-color:${b};color:${light ? "#111" : "#fff"};font-size:${Math.round(size * .36)}px">${esc(k.startsWith("E_") ? k.slice(2) : k)}</span>`;
 }
 const ovrCls = o => o >= 85 ? "o5" : o >= 80 ? "o4" : o >= 74 ? "o3" : o >= 68 ? "o2" : "o1";
 const ovrB = o => `<span class="ovr ${ovrCls(o)}">${o}</span>`;
@@ -28,13 +28,63 @@ const pct = x => Math.round(x * 100) + "%";
 
 let view = "home", tab = {}, live = null, saveTimer = null, sortBy = "pos";
 
-// ---------------------------------------------------------------- persistence
-function save(now) {
-  clearTimeout(saveTimer);
-  const go = () => { try { if (S) localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
-  if (now) go(); else saveTimer = setTimeout(go, 300);
+// ---------------------------------------------------------------- persistence (3 career slots, IndexedDB)
+let slot = null;
+const DBN = "pm2627", STORE = "saves";
+let dbp = null;
+function db() {
+  if (!dbp) dbp = new Promise((res, rej) => {
+    try { const r = indexedDB.open(DBN, 1); r.onupgradeneeded = () => r.result.createObjectStore(STORE); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }
+    catch (e) { rej(e); }
+  });
+  return dbp;
 }
-function loadSaved() { try { const t = localStorage.getItem(KEY); return t ? JSON.parse(t) : null; } catch (e) { return null; } }
+async function dget(k) {
+  try { const d = await db(); return await new Promise((res, rej) => { const q = d.transaction(STORE).objectStore(STORE).get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+  catch (e) { try { const t = localStorage.getItem("pm_" + k); return t ? JSON.parse(t) : undefined; } catch (e2) { return undefined; } }
+}
+async function dput(k, v) {
+  try { const d = await db(); await new Promise((res, rej) => { const tx = d.transaction(STORE, "readwrite"); tx.objectStore(STORE).put(v, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); return true; }
+  catch (e) { try { localStorage.setItem("pm_" + k, JSON.stringify(v)); return true; } catch (e2) { return false; } }
+}
+async function ddel(k) {
+  try { const d = await db(); await new Promise(res => { const tx = d.transaction(STORE, "readwrite"); tx.objectStore(STORE).delete(k); tx.oncomplete = res; tx.onerror = res; }); } catch (e) { }
+  try { localStorage.removeItem("pm_" + k); } catch (e) { }
+}
+function metaOf() { const c = myClub(); return { name: S.mgr.name, club: c ? c.name : "Unemployed", when: when(), rep: Math.round(S.mgr.rep), updated: Date.now() }; }
+let saving = false, savePending = false;
+function save(now) {
+  if (!S || !slot) return Promise.resolve();
+  clearTimeout(saveTimer);
+  const run = async () => {
+    if (saving) { savePending = true; return; }
+    saving = true;
+    const ok = await dput("slot" + slot, S); await dput("meta" + slot, metaOf());
+    saving = false;
+    if (!ok) toast("Couldn't save. Your phone may be low on storage.");
+    if (savePending) { savePending = false; await run(); }
+  };
+  if (now) return run();
+  saveTimer = setTimeout(run, 500);
+  return Promise.resolve();
+}
+async function migrateOldLocal() {
+  try {
+    const t = localStorage.getItem(KEY); if (!t) return;
+    if (await dget("meta1")) return;
+    migrate(JSON.parse(t)); slot = 1; await save(true);
+    localStorage.removeItem(KEY); S = null; slot = null;
+  } catch (e) { }
+}
+async function openSlot(n) {
+  app.innerHTML = `<div class="loadmsg">Loading career…</div>`;
+  const st = await dget("slot" + n);
+  if (!st) { toast("That save couldn't be loaded."); startScreen(); return; }
+  migrate(st); Object.values(S.players).forEach(playerDefaults); Object.values(S.clubs).forEach(c => { if (!c.cups) c.cups = []; });
+  slot = n; live = null; view = "home"; tab = {};
+  await save(true);
+  render();
+}
 async function exportCode() {
   const json = JSON.stringify(S);
   try {
@@ -136,6 +186,7 @@ function nav() {
 function render() {
   if (!S) { startScreen(); return; }
   if (live) { renderLive(); return; }
+  if (view === "home") catchUp();
   const clubOnly = ["squad", "tactics", "transfers", "contracts", "club", "staff"];
   if (!S.mgr.club && clubOnly.includes(view)) view = "home";
   const V = VIEWS[view] || VIEWS.home;
@@ -144,17 +195,28 @@ function render() {
 }
 function go(v) { view = v; window.scrollTo(0, 0); render(); }
 
-// ---------------------------------------------------------------- start / new career
-function startScreen() {
-  const saved = loadSaved();
+// ---------------------------------------------------------------- main menu & new career
+async function startScreen() {
+  S = null; live = null; slot = null;
   app.innerHTML = `<div class="hero">
     <h1>Premier Manager 26/27</h1>
-    <p>Take charge of a Premier League club with the real 2026/27 squads. Set tactics, watch matches unfold, wheel and deal in the transfer market and build a dynasty.</p>
+    <p>Take charge of a Premier League club with the real 2026/27 squads. Win the league, the FA Cup and Europe, wheel and deal across Europe's top five leagues and build a dynasty.</p>
     ${pitchArt()}
   </div>
-  <div class="wrap">
-    ${saved ? `<div class="card"><h3>Continue your career</h3><p class="muted">${esc(saved.mgr.name)} · ${saved.mgr.club ? esc(saved.clubs[saved.mgr.club].name) : "Unemployed"} · ${esc(seasonLabel(saved.year))}</p><button class="btn pri block" data-a="continueSave">Continue</button></div>` : ""}
-    <div class="card"><h3>New career</h3>
+  <div class="wrap" id="slots"><div class="loadmsg">Loading your careers…</div></div>`;
+  await migrateOldLocal();
+  const metas = []; for (let n = 1; n <= 3; n++) metas.push(await dget("meta" + n));
+  $("#slots").innerHTML = `<h2 class="cond" style="font-size:30px;margin:4px 0 12px">Your careers</h2>` + metas.map((m, i) => {
+    const n = i + 1;
+    return m ? `<div class="card"><h3>${esc(m.name)}</h3><p class="muted" style="margin:0 0 10px">${esc(m.club)} · ${esc(m.when)} · Reputation ${m.rep}</p>
+      <div class="row2"><button class="btn pri" data-a="openSlot" data-v="${n}">Play</button><button class="btn dang" data-a="delSlot" data-v="${n}">Delete</button></div></div>`
+      : `<div class="card"><h3>Career slot ${n}</h3><p class="muted" style="margin:0 0 10px">Empty</p><button class="btn pri block" data-a="newSlot" data-v="${n}">New career</button></div>`;
+  }).join("") + `<div class="card"><h3>Restore from a backup code</h3><p class="small muted">Paste a code you copied from Save & backup. It goes into the first empty slot.</p>
+    <textarea id="imp" aria-label="Backup code"></textarea><p><button class="btn block" data-a="importStart">Restore career</button></p></div>
+    <p class="small muted">Squads reflect the summer 2026 window. Ratings, wages and values are game estimates. Clubs from outside Europe's big five leagues use generated players.</p>`;
+}
+function newCareerForm(n) {
+  app.innerHTML = `<div class="hero"><h1 style="font-size:40px">New career</h1><p>Career slot ${n}</p></div><div class="wrap"><div class="card">
       <label class="f" for="mn">Manager name</label><input id="mn" type="text" autocomplete="off" value="">
       <label class="f" for="ma">Age</label><input id="ma" type="number" inputmode="numeric" value="42" min="28" max="70">
       <label class="f">Background</label>
@@ -168,21 +230,16 @@ function startScreen() {
         <button class="chip on" data-md="career"><b>Career</b><br><span class="small muted">Clubs must want you; you can be sacked</span></button>
         <button class="chip" data-md="sandbox"><b>Sandbox</b><br><span class="small muted">Any club, no sackings</span></button>
       </div>
-      <p><button class="btn pri block" id="startbtn">Start career</button></p>
-      ${saved ? `<p class="small warn">Starting a new career replaces the career saved on this device. Copy a backup code first (More → Save & backup).</p>` : ""}
-    </div>
-    <div class="card"><h3>Restore from a backup code</h3><p class="small muted">Paste a code you copied from Save & backup.</p>
-      <textarea id="imp" aria-label="Backup code"></textarea><p><button class="btn block" data-a="importStart">Restore career</button></p></div>
-    <p class="small muted">Squads reflect the summer 2026 window. Ratings, wages and values are game estimates.</p>
-  </div>`;
+      <div class="row2" style="margin-top:14px"><button class="btn" id="backbtn">Back</button><button class="btn pri" id="startbtn">Start career</button></div>
+    </div></div>`;
   app.querySelectorAll("#bgc .chip,#mdc .chip").forEach(b => b.onclick = () => { b.parentElement.querySelectorAll(".chip").forEach(x => x.classList.remove("on")); b.classList.add("on"); });
-  $("#startbtn").onclick = async () => {
-    if (saved && !(await confirmBox("Replace saved career?", "<p>Your current saved career on this device will be overwritten.</p>", "Replace"))) return;
+  $("#backbtn").onclick = () => startScreen();
+  $("#startbtn").onclick = () => {
     const name = $("#mn").value.trim() || "The Gaffer";
     const age = clamp(parseInt($("#ma").value) || 42, 28, 70);
     const bg = $("#bgc .on").dataset.bg, sb = $("#mdc .on").dataset.md === "sandbox";
-    app.innerHTML = `<div class="loadmsg">Building the Premier League world…</div>`;
-    setTimeout(() => { newGame(name, age, bg, sb); pickClub(); }, 30);
+    app.innerHTML = `<div class="loadmsg">Building Europe's football world…</div>`;
+    setTimeout(() => { newGame(name, age, bg, sb); slot = n; pickClub(); }, 30);
   };
 }
 function pitchArt() {
@@ -259,51 +316,70 @@ VIEWS.home = () => {
   const m = S.mgr, c = myClub();
   let top = "";
   if (S.phase === "ended") {
-    top = `<div class="card"><h3>The season is over</h3><p class="muted">See the final table, awards and your review.</p><button class="btn pri block" data-a="seasonEnd">Season review</button></div>`;
+    top = `<div class="card"><h3>The season is over</h3><p class="muted">See the final table, trophies, awards and your review.</p><button class="btn pri block" data-a="seasonEnd">Season review</button></div>`;
   } else if (!c) {
-    top = `<div class="card"><h3>Out of work</h3><p class="muted">Matchday ${S.md} of 38. Vacancies: ${vacancies().length}. Offers: ${S.jobOffers.length}.</p>
-      <div class="row2"><button class="btn pri" data-a="advance">Advance a matchday</button><button class="btn" data-a="go" data-v="jobs">Job centre</button></div></div>`;
+    top = `<div class="card"><h3>Out of work</h3><p class="muted">${esc(slotLabel(curSlot()))} is next. Vacancies: ${vacancies().length}. Offers: ${S.jobOffers.length}.</p>
+      <div class="row2"><button class="btn pri" data-a="advance">Advance a week</button><button class="btn" data-a="go" data-v="jobs">Job centre</button></div></div>`;
   } else if (S.phase === "preseason") {
     const probs = [];
-    if (squad(c.key).filter(p => pos0(p) === "GK" && avail(p)).length < 2) probs.push("fewer than 2 fit goalkeepers");
-    if (c.players.length < 18) probs.push(`thin squad (${c.players.length})`);
+    if (squad(c.key).filter(p => pos0(p) === "GK" && avail(p) && !p.u21).length < 2) probs.push("fewer than 2 fit first-team goalkeepers");
+    if (c.players.filter(id => !P(id).u21).length < 18) probs.push(`thin first-team squad (${c.players.filter(id => !P(id).u21).length})`);
     if (wageBill(c.key) > c.wb) probs.push("over the wage budget");
+    const eu = ["ucl", "uel"].find(k => S.eu && S.eu[k] && S.eu[k].teams.includes(c.key));
     top = `<div class="card"><h3>Pre-season ${esc(seasonLabel(S.year))}</h3><p>Board objective: <b>${esc(targetText(c.target))}</b>.</p>
-      <p class="muted small">The summer window is open. Strengthen the squad and set your tactics, then kick off.</p>
+      <p class="small muted">Competitions: Premier League, FA Cup${eu ? `, ${EU_NAME[eu]}` : ""}. The summer window is open until Premier League matchday 3.</p>
       ${probs.length ? `<p class="small warn">Check: ${probs.join(", ")}.</p>` : ""}
       <button class="btn pri block" data-a="kickoff">Kick off the season</button></div>`;
   } else {
-    const [h, a] = fixtureFor(c.key);
-    const mt = newMatch(h, a); const [w, d, l] = winProbs(mt);
-    const si = h === c.key ? 0 : 1; const pw = si ? l : w, pl = si ? w : l;
-    const opp = si ? h : a;
-    top = `<div class="card">
-      <div class="small muted" style="text-align:center">Matchday ${S.md} of 38 · ${esc(C(h).stadium)}</div>
-      <div class="score" style="margin:12px 0">
-        <div class="tm">${crest(h, 56)}${esc(short(C(h)))}<span class="small muted">${positionOf(h)}${ordinal(positionOf(h))} · ${esc(S.table[h].form.join("") || "-")}</span></div>
-        <div class="big">v</div>
-        <div class="tm">${crest(a, 56)}${esc(short(C(a)))}<span class="small muted">${positionOf(a)}${ordinal(positionOf(a))} · ${esc(S.table[a].form.join("") || "-")}</span></div>
-      </div>
-      <div class="odds" aria-label="Bookmaker odds"><span style="flex:${pw};background:var(--good);color:#fff">Win ${pct(pw)}</span><span style="flex:${d};background:var(--line)">Draw</span><span style="flex:${pl};background:var(--bad);color:#fff">${pct(pl)}</span></div>
-      <details style="margin-top:10px"><summary class="small" style="min-height:32px">Assistant's report on ${esc(short(C(opp)))}</summary><ul class="small" style="padding-left:18px;margin:6px 0">${assistantTips(h, a).map(t => `<li>${esc(t)}</li>`).join("")}</ul></details>
-      <div class="row2" style="margin-top:10px"><button class="btn pri" data-a="playLive">Play live</button><button class="btn" data-a="quickSim">Quick result</button></div>
-    </div>`;
+    const uf = userFixture();
+    if (!uf) top = `<div class="card"><p>Next up: ${esc(slotLabel(curSlot()))}</p><button class="btn pri block" data-a="advance">Continue</button></div>`;
+    else {
+      const { h, a } = uf;
+      const mt = newMatch(h, a); mt.neutral = !!(uf.cup && uf.cup.neutral); const [w, d, l] = winProbs(mt);
+      const si = h === c.key ? 0 : 1; const pw = si ? l : w, pl = si ? w : l;
+      const opp = si ? h : a;
+      const tag = k => S.table[k] ? `${positionOf(k)}${ordinal(positionOf(k))} · ${esc(S.table[k].form.join("") || "-")}` : esc(LEAGUE_NAMES[C(k).div] || (LITE[k] ? LITE[k].country : ""));
+      top = `<div class="card">
+        <div class="small" style="text-align:center"><span class="pill">${esc(uf.label)}</span></div>
+        <div class="small muted" style="text-align:center;margin-top:4px">${uf.cup && uf.cup.neutral ? "Neutral venue" : esc(C(h).stadium)}${uf.cup ? " · extra time and penalties if level" : ""}</div>
+        <div class="score" style="margin:12px 0">
+          <div class="tm">${crest(h, 56)}${esc(shortName(h))}<span class="small muted">${tag(h)}</span></div>
+          <div class="big">v</div>
+          <div class="tm">${crest(a, 56)}${esc(shortName(a))}<span class="small muted">${tag(a)}</span></div>
+        </div>
+        <div class="odds" aria-label="Bookmaker odds"><span style="flex:${pw};background:var(--good);color:#fff">Win ${pct(pw)}</span><span style="flex:${d};background:var(--line)">Draw</span><span style="flex:${pl};background:var(--bad);color:#fff">${pct(pl)}</span></div>
+        <details style="margin-top:10px"><summary class="small" style="min-height:32px">Assistant's report on ${esc(shortName(opp))}</summary><ul class="small" style="padding-left:18px;margin:6px 0">${assistantTips(h, a).map(t => `<li>${esc(t)}</li>`).join("")}</ul></details>
+        <div class="row2" style="margin-top:10px"><button class="btn pri" data-a="playLive">Play live</button><button class="btn" data-a="quickSim">Quick result</button></div>
+      </div>`;
+    }
   }
   const ur = S.inbox.filter(x => !x.read).slice(0, 3);
   return top +
     (S.jobOffers.length ? `<div class="card" style="border-color:var(--acc)"><b>★ ${S.jobOffers.length} job offer${S.jobOffers.length > 1 ? "s" : ""} waiting</b> <button class="btn" style="float:right;min-height:36px" data-a="go" data-v="jobs">View</button></div>` : "") +
     (ur.length ? `<div class="card"><h3>New messages</h3><div class="list">${ur.map(x => `<button class="li" data-a="openMsg" data-v="${S.inbox.indexOf(x)}"><span class="main"><span class="nm">${esc(x.title)}</span><span class="sub">${esc(x.when)}</span></span></button>`).join("")}</div></div>` : "") +
-    (S.phase !== "preseason" ? `<div class="card"><h3>Table</h3>${miniTable()}<p><button class="btn block" data-a="go" data-v="table">Full table</button></p></div>` : "") +
-    `<div class="card"><h3>League news</h3>${S.news.slice(0, 5).map(n => `<p class="small" style="margin:6px 0">${esc(n)}</p>`).join("") || `<p class="muted small">Nothing yet.</p>`}</div>`;
+    (S.phase !== "preseason" ? `<div class="card"><h3>Table</h3>${miniTable()}<div class="row2" style="margin-top:10px"><button class="btn" data-a="go" data-v="table">Full table</button><button class="btn" data-a="go" data-v="cups">Cups & Europe</button></div></div>` : "") +
+    `<div class="card"><h3>News</h3>${S.news.slice(0, 5).map(n => `<p class="small" style="margin:6px 0">${esc(n)}</p>`).join("") || `<p class="muted small">Nothing yet.</p>`}</div>`;
 };
 
 // ---------------------------------------------------------------- matches
 const SPEEDS = { slow: 220, normal: 110, fast: 40, instant: 0 };
+function catchUp() {
+  if (!S || !S.mgr.club || S.phase !== "season" || live) return;
+  const played = []; let guard = 0;
+  while (S.phase === "season" && curSlot() && !userFixture() && guard++ < 12) { played.push(slotLabel(curSlot())); playSlot(); }
+  if (played.length) { toast(`Played without you: ${played.join(" · ")}`); save(true); }
+}
+function newUserMatch(uf) {
+  const m = newMatch(uf.h, uf.a);
+  m.cup = uf.cup || null; m.neutral = !!(uf.cup && uf.cup.neutral); m.comp = uf.comp; m.label = uf.label;
+  const m0 = newMatch(uf.h, uf.a); m0.neutral = m.neutral; m.exp = [expPts(m0, 0), expPts(m0, 1)];
+  return m;
+}
 function startLive() {
-  const c = myClub(); const [h, a] = fixtureFor(c.key);
-  const m = newMatch(h, a); m.exp = [expPts(m, 0), expPts(m, 1)];
-  live = { m, si: h === c.key ? 0 : 1, stage: "pre", feed: [], timer: null, extra1: ri(0, 2), extra2: ri(2, 6) };
-  render();
+  const uf = userFixture(); if (!uf) return;
+  const m = newUserMatch(uf);
+  live = { m, si: uf.h === S.mgr.club ? 0 : 1, stage: "pre", feed: [], timer: null, extra1: ri(0, 2), extra2: ri(2, 6), pauseReq: false, target: null };
+  renderLive();
   teamTalk(talkContext(m, live.si), "Pre-match team talk").then(() => runTo(45 + live.extra1, "ht"));
 }
 const TALKS = ["Calm: \u201cNo pressure, go and enjoy it.\u201d", "Motivate: \u201cShow them what you can do.\u201d", "Demand: \u201cI expect nothing less than a win.\u201d", "Passionate: \u201cFight for the badge!\u201d"];
@@ -316,42 +392,69 @@ async function teamTalk(ctx, title) {
 }
 function runTo(end, stage) {
   const sp = SPEEDS[S.settings.speed];
-  live.stage = "running";
+  live.stage = "running"; live.target = { end, stage }; live.pauseReq = false;
   const step = () => {
     if (!live) return;
+    if (live.pauseReq) { live.pauseReq = false; live.stage = "paused"; renderLive(); return; }
     const evs = playUntil(live.m, live.m.minute + 1, live.si, S.settings.autoSubs);
     evs.forEach(e => live.feed.unshift(e));
-    if (live.m.minute >= end) { live.stage = stage; renderLive(); if (stage === "ft") fullTime(); return; }
+    if (live.m.minute >= end) { live.stage = stage; renderLive(); onStop(stage); return; }
     if (sp) { renderLive(); live.timer = setTimeout(step, evs.some(e => e[1] === "goal") ? sp * 8 : sp); }
     else step();
   };
   step();
 }
+function onStop(stage) {
+  const m = live.m;
+  if (stage === "ft") {
+    if (m.cup && needsWinner(m)) { live.stage = "etbreak"; live.feed.unshift([m.minute, "talk", live.si, m.cup.prev[0] + m.cup.prev[1] ? "Level on aggregate. We're going to extra time!" : "All square. We're going to extra time!"]); renderLive(); return; }
+    fullTime();
+  } else if (stage === "etdone") {
+    if (needsWinner(m)) {
+      shootout(m);
+      live.stage = "pens"; renderLive();
+      const kicks = m.kicks.slice(); let sc = [0, 0];
+      const show = () => {
+        if (!live) return;
+        if (!kicks.length) { live.feed.unshift([m.minute, "goal", m.pens[0] > m.pens[1] ? 0 : 1, `${shortName(cupWinner(m))} win ${Math.max(...m.pens)}–${Math.min(...m.pens)} on penalties!`, [m.sides[0].goals, m.sides[1].goals]]); renderLive(); setTimeout(fullTime, 600); return; }
+        const [i, nm, ok] = kicks.shift(); if (ok) sc[i]++;
+        live.feed.unshift([m.minute, ok ? "pen" : "penmiss", i, `${shortName(m.sides[i].key)}: ${nm} ${ok ? "scores" : "misses!"} (${sc[0]}–${sc[1]})`]);
+        renderLive(); setTimeout(show, SPEEDS[S.settings.speed] ? 650 : 0);
+      };
+      show();
+    } else fullTime();
+  }
+}
 function renderLive() {
   const { m, si, stage } = live, [h, a] = m.sides;
   const min = m.minute;
-  const pausedBtns = stage === "ht" || stage === "70" ? `<div class="row2" style="margin-top:12px">
-      <button class="btn" data-a="liveSub">Substitution</button><button class="btn" data-a="liveTac">Tactics</button>
-      <button class="btn" data-a="liveRatings">Ratings</button>${stage === "ht" ? `<button class="btn" data-a="liveTalk">Team talk</button>` : `<span></span>`}
-    </div><p><button class="btn pri block" data-a="liveGo">${stage === "ht" ? "Start second half" : "Play on"}</button></p>` : "";
-  const label = stage === "ht" ? "Half-time" : stage === "70" ? "70 minutes" : stage === "ft" ? "Full-time" : `${min}'`;
+  const paused = ["ht", "paused", "etbreak"].includes(stage);
+  const controls = paused ? `<div class="row2" style="margin-top:12px">
+      <button class="btn" data-a="liveSub">Substitution</button><button class="btn" data-a="liveSwap">Swap positions</button>
+      <button class="btn" data-a="liveTac">Tactics</button><button class="btn" data-a="liveRatings">Ratings</button>
+      ${stage === "ht" ? `<button class="btn" data-a="liveTalk">Team talk</button><span></span>` : ""}
+    </div><p><button class="btn pri block" data-a="liveGo">${stage === "ht" ? "Start second half" : stage === "etbreak" ? "Kick off extra time" : "Resume"}</button></p>` : "";
+  const label = stage === "ht" ? "Half-time" : stage === "paused" ? `Paused ${min}'` : stage === "ft" ? "Full-time" : stage === "etbreak" ? "End of 90" : stage === "pens" ? "Penalties" : `${min}'`;
+  const agg = m.cup && (m.cup.prev[0] || m.cup.prev[1]) ? `<div class="small muted">Aggregate ${h.goals + m.cup.prev[0]}–${a.goals + m.cup.prev[1]}</div>` : "";
+  const pens = m.pens && stage !== "pens" ? `<div class="small">Penalties ${m.pens[0]}–${m.pens[1]}</div>` : "";
   app.innerHTML = `<div class="wrap livewrap">
     <div class="card">
+      ${m.label ? `<div class="small muted" style="text-align:center;margin-bottom:6px">${esc(m.label)}</div>` : ""}
       <div class="score">
-        <div class="tm">${crest(h.key, 52)}${esc(short(C(h.key)))}</div>
-        <div><div class="big">${h.goals}–${a.goals}</div><div class="cond" style="font-size:20px;font-weight:600">${label}</div></div>
-        <div class="tm">${crest(a.key, 52)}${esc(short(C(a.key)))}</div>
+        <div class="tm">${crest(h.key, 52)}${esc(shortName(h.key))}</div>
+        <div><div class="big">${h.goals}–${a.goals}</div><div class="cond" style="font-size:20px;font-weight:600">${label}</div>${agg}${pens}</div>
+        <div class="tm">${crest(a.key, 52)}${esc(shortName(a.key))}</div>
       </div>
-      <div class="bar" style="margin-top:12px"><i style="width:${Math.min(100, min / 0.9)}%;background:var(--acc)"></i></div>
-      <div class="small muted" style="text-align:center;margin-top:6px">Possession ${Math.round(100 * m.pacc[0] / Math.max(1, m.pacc[0] + m.pacc[1]))}% · Shots ${h.shots}–${a.shots} · On target ${h.onT}–${a.onT}</div>
-      ${pausedBtns}
-      ${stage === "running" ? `<div class="row2" style="margin-top:10px"><button class="btn" data-a="liveSpeed">Speed: ${S.settings.speed}</button><button class="btn" data-a="liveSkip">Skip ahead</button></div>` : ""}
+      <div class="bar" style="margin-top:12px"><i style="width:${Math.min(100, min / (m.et ? 1.2 : 0.9))}%;background:var(--acc)"></i></div>
+      <div class="small muted" style="text-align:center;margin-top:6px">Possession ${Math.round(100 * m.pacc[0] / Math.max(1, m.pacc[0] + m.pacc[1]))}% · Shots ${h.shots}–${a.shots} · On target ${h.onT}–${a.onT} · Subs ${m.sides[si].subs}/5</div>
+      ${controls}
+      ${stage === "running" ? `<div class="row2" style="margin-top:10px"><button class="btn pri" data-a="livePause">Pause</button><button class="btn" data-a="liveSpeed">Speed: ${S.settings.speed}</button></div><p style="margin:8px 0 0"><button class="btn block" data-a="liveSkip">Skip to next break</button></p>` : ""}
     </div>
     <div class="card"><div class="feed">${live.feed.map(e => {
       const [mn, kind, side, text] = e;
       const cls = kind === "goal" ? `goal ${side === si ? "me" : "them"}` : kind;
-      const ic = { goal: "var(--acc)", yellow: "#f5c518", red: "#e5484d", injury: "#b07cff", sub: "#4aa3ff", talk: "var(--good)" }[kind];
-      return `<div class="ev ${cls}"><span class="mn">${mn}'</span>${ic ? `<span class="ic" style="background:${ic}"></span>` : `<span class="ic"></span>`}<span>${esc(text)}</span></div>`;
+      const ic = { goal: "var(--acc)", yellow: "#f5c518", red: "#e5484d", injury: "#b07cff", sub: "#4aa3ff", talk: "var(--good)", pen: "var(--good)", penmiss: "#e5484d" }[kind];
+      return `<div class="ev ${cls}"><span class="mn">${mn}'</span><span class="ic" style="background:${ic || "transparent"}"></span><span>${esc(text)}</span></div>`;
     }).join("") || `<p class="muted small">Kick-off coming up…</p>`}</div></div></div>`;
 }
 async function liveSub() {
@@ -360,20 +463,41 @@ async function liveSub() {
   const on = side.on;
   const i = await choose(`Who comes off? (${side.subs}/5 used)`, on.map(([s, id]) => id ? { label: `${s} · ${esc(P(id).name)}`, sub: `Rating ${(side.ratings[id] || 6.5).toFixed(1)} · fitness ${Math.round(clamp(curFit(side, id, live.m.minute), 0, 100))}%` } : { label: `${s} · empty slot` }));
   if (i === null) return;
-  const [slot, outId] = on[i];
+  const [slot_, outId] = on[i];
   const bench = side.bench.filter(b => avail(P(b)));
   if (!bench.length) { toast("Nobody available on the bench."); return; }
-  const j = await choose("Who goes on?", bench.map(b => ({ label: esc(P(b).name), sub: `${posStr(P(b))} · OVR ${P(b).ovr} · ${pct(posFit(P(b).positions, slot))} fit at ${slot}`, right: ovrB(P(b).ovr) })));
+  const j = await choose("Who goes on?", bench.map(b => ({ label: esc(P(b).name), sub: `${posStr(P(b))} · ${pct(posFit(P(b).positions, slot_))} fit at ${slot_}`, right: ovrB(P(b).ovr) })));
   if (j === null) return;
   substitute(live.m, live.si, outId, bench[j]);
+  live.feed.unshift(live.m.events[live.m.events.length - 1]); renderLive();
+}
+async function liveSwap() {
+  const side = live.m.sides[live.si];
+  const opts = side.on.map(([s, id]) => ({ label: `${s} · ${id ? esc(P(id).name) : "empty slot"}`, sub: id ? `Natural: ${posStr(P(id))}` : "" }));
+  const i = await choose("Swap positions: pick the first player", opts);
+  if (i === null) return;
+  const [s1, id1] = side.on[i];
+  const j = await choose(`Swap ${id1 ? P(id1).name : "the empty slot"} (${s1}) with…`, side.on.map(([s, id], k) => ({
+    label: `${s} · ${id ? esc(P(id).name) : "empty slot"}`,
+    sub: k === i ? "(same player)" : `${id1 ? `${P(id1).name.split(" ").slice(-1)[0]} at ${s}: ${pct(posFit(P(id1).positions, s))}` : ""}${id ? ` · ${P(id).name.split(" ").slice(-1)[0]} at ${s1}: ${pct(posFit(P(id).positions, s1))}` : ""}`,
+  })));
+  if (j === null || j === i) return;
+  swapPositions(live.m, live.si, i, j);
   live.feed.unshift(live.m.events[live.m.events.length - 1]); renderLive();
 }
 async function liveTac() {
   const t = live.m.sides[live.si].tactic;
   const i = await choose("Touchline instructions", [
-    { label: `Mentality: ${MENT[t.m]}`, sub: "Tap to change" }, { label: `Pressing: ${PRESS[t.p]}` }, { label: `Tempo: ${TEMPO[t.t]}` }]);
+    { label: `Formation: ${t.f}`, sub: "Players are re-arranged to the new shape" }, { label: `Mentality: ${MENT[t.m]}` }, { label: `Pressing: ${PRESS[t.p]}` }, { label: `Tempo: ${TEMPO[t.t]}` }, { label: `Width: ${WIDTH[t.w]}` }]);
   if (i === null) return;
-  const [dict, key, vals] = [[MENT, "m", [-2, -1, 0, 1, 2]], [PRESS, "p", [-1, 0, 1]], [TEMPO, "t", [-1, 0, 1]]][i];
+  if (i === 0) {
+    const fs = Object.keys(FORMS);
+    const j = await choose("New formation", fs.map(f => ({ label: f + (f === t.f ? " (current)" : ""), sub: `Familiarity ${pct(myClub().fam[f])}` })));
+    if (j === null || fs[j] === t.f) return;
+    changeFormation(live.m, live.si, fs[j]);
+    live.feed.unshift(live.m.events[live.m.events.length - 1]); renderLive(); return;
+  }
+  const [dict, key, vals] = [null, [MENT, "m", [-2, -1, 0, 1, 2]], [PRESS, "p", [-1, 0, 1]], [TEMPO, "t", [-1, 0, 1]], [WIDTH, "w", [-1, 0, 1]]][i];
   const j = await choose("Choose", vals.map(v => ({ label: dict[v] + (v === t[key] ? " (current)" : "") })));
   if (j === null) return;
   t[key] = vals[j]; live.m.dirty = true;
@@ -381,14 +505,16 @@ async function liveTac() {
 }
 function liveRatings() {
   const side = live.m.sides[live.si];
-  info("On the pitch", `<table class="t"><tr><th class="l">Pos</th><th class="l">Player</th><th>Rating</th><th>Fitness</th></tr>${side.on.map(([s, id]) => id ? `<tr><td class="l">${s}</td><td class="l">${esc(P(id).name)}</td><td>${(side.ratings[id] || 6.5).toFixed(1)}</td><td class="${fitCls(curFit(side, id, live.m.minute))}">${Math.round(clamp(curFit(side, id, live.m.minute), 0, 100))}%</td></tr>` : `<tr><td class="l">${s}</td><td class="l muted">empty</td><td></td><td></td></tr>`).join("")}</table>`);
+  info("On the pitch", `<table class="t"><tr><th class="l">Pos</th><th class="l">Player</th><th>Fit</th><th>Rating</th><th>Fitness</th></tr>${side.on.map(([s, id]) => id ? `<tr><td class="l">${s}</td><td class="l">${esc(P(id).name)}</td><td>${pct(posFit(P(id).positions, s))}</td><td>${(side.ratings[id] || 6.5).toFixed(1)}</td><td class="${fitCls(curFit(side, id, live.m.minute))}">${Math.round(clamp(curFit(side, id, live.m.minute), 0, 100))}%</td></tr>` : `<tr><td class="l">${s}</td><td class="l muted">empty</td><td></td><td></td><td></td></tr>`).join("")}</table>`);
 }
 function liveGo() {
-  if (live.stage === "ht") runTo(70, "70");
-  else if (live.stage === "70") runTo(90 + live.extra2, "ft");
+  if (live.stage === "ht") runTo(90 + live.extra2, "ft");
+  else if (live.stage === "paused") runTo(live.target.end, live.target.stage);
+  else if (live.stage === "etbreak") { live.m.et = true; runTo(live.m.minute + 30, "etdone"); }
 }
 async function fullTime() {
   const m = live.m; finishMatch(m);
+  live.stage = "done";
   await resultSheet(m, live.si);
   const done = live; live = null; clearTimeout(done.timer);
   await concludeMatch(m, done.si);
@@ -400,13 +526,17 @@ function resultSheet(m, si) {
     const r = side.ratings[id];
     return `<tr><td class="l">${esc(P(+id).name)}${side.starters.includes(+id) ? "" : ` <span class="muted small">(${st}')</span>`}</td><td>${pos0(P(+id))}</td><td class="${r >= 7.5 ? "good" : r < 6 ? "bad" : ""}"><b>${r.toFixed(1)}</b></td></tr>`;
   }).join("");
-  const motm = m.motm || null;
-  return info(`${short(C(h.key))} ${h.goals}–${a.goals} ${short(C(a.key))}`, `<p class="small"><b>${esc(short(C(h.key)))}:</b> ${sc(h)}<br><b>${esc(short(C(a.key)))}:</b> ${sc(a)}</p>
+  const extra = (m.et ? " (after extra time)" : "") + (m.pens ? ` · ${shortName(cupWinner(m))} win ${Math.max(...m.pens)}–${Math.min(...m.pens)} on penalties` : "");
+  const agg = m.cup && (m.cup.prev[0] || m.cup.prev[1]) ? `<p class="small">Aggregate: ${shortName(h.key)} ${h.goals + m.cup.prev[0]}–${a.goals + m.cup.prev[1]} ${shortName(a.key)}${m.pens ? "" : ` · ${shortName(cupWinner(m))} go through`}</p>` : "";
+  return info(`${shortName(h.key)} ${h.goals}–${a.goals} ${shortName(a.key)}`, `${m.label ? `<p class="small muted">${esc(m.label)}${esc(extra)}</p>` : ""}${agg}
+    <p class="small"><b>${esc(shortName(h.key))}:</b> ${sc(h)}<br><b>${esc(shortName(a.key))}:</b> ${sc(a)}</p>
     <p class="small muted">Possession ${m.possFinal}% · Shots ${h.shots}–${a.shots} · On target ${h.onT}–${a.onT}</p>
     <table class="t"><tr><th class="l">Your players</th><th>Pos</th><th>Rating</th></tr>${rows}</table>`, "Continue");
 }
 async function concludeMatch(m, si) {
-  playMatchday(m);
+  const [h, a] = m.sides;
+  (S.myRes = S.myRes || []).push({ year: S.year, label: m.label || "", h: h.key, a: a.key, hg: h.goals, ag: a.goals, pens: m.pens || null, et: !!m.et });
+  playSlot(m);
   const side = m.sides[si], opp = m.sides[1 - si], my = side.goals, op = opp.goals;
   if (m.motm) toast(`Man of the Match: ${P(m.motm[0]).name} (${m.motm[1].toFixed(1)})`);
   if (S.mgr.club || S.sackedFlag) {
@@ -414,44 +544,57 @@ async function concludeMatch(m, si) {
     let d = 0, t = "";
     if (i === 0) { d = my >= op ? 4 : -2; t = my >= op ? "The players appreciate it." : "Some players think the praise is undeserved."; }
     else if (i === 1) { d = my > op ? -4 : 2; t = my <= op ? "The players accept it and vow to respond." : "The players feel that's unfair after a win."; if (my <= op) addXp("Motivation", 1); }
-    Object.keys(side.played).forEach(id => { const p = P(+id); p.morale = clamp(p.morale + d - (p.pers === "Temperamental" && i === 1 ? 3 : 0), 0, 100); });
+    Object.keys(side.played).forEach(id => { const p = P(+id); if (p && !p.temp) p.morale = clamp(p.morale + d - (p.pers === "Temperamental" && i === 1 ? 3 : 0), 0, 100); });
     if (t) toast(t);
   }
   if (S.sackedFlag) { S.sackedFlag = false; await info("Sacked", `<p>${esc(S.inbox[0].body).replace(/\n/g, "<br>")}</p>`); S.inbox[0].read = true; }
-  save(true);
+  await save(true);
   roundUp();
 }
 async function quickSim() {
-  const c = myClub(); const [h, a] = fixtureFor(c.key);
-  const m = newMatch(h, a); m.exp = [expPts(m, 0), expPts(m, 1)];
-  const si = h === c.key ? 0 : 1;
-  playUntil(m, 90, si, true); playUntil(m, 90 + ri(1, 5), si, true); finishMatch(m);
+  const uf = userFixture(); if (!uf) return;
+  const m = newUserMatch(uf);
+  const si = uf.h === S.mgr.club ? 0 : 1;
+  playUntil(m, 90, si, true); playUntil(m, 90 + ri(1, 5), si, true);
+  if (m.cup && needsWinner(m)) { playExtraTime(m, si, true); if (needsWinner(m)) shootout(m); }
+  finishMatch(m);
   await resultSheet(m, si);
   await concludeMatch(m, si);
 }
 function roundUp() {
-  const md = S.md - 1, res = S.results[md] || [];
-  const nw = S.news.filter(n => n.includes(`MD${md} `)).slice(0, 6);
+  const L = S.lastSlot || { label: "", res: [] };
+  const mine = S.mgr.club;
+  let res = L.res || [];
+  if (L.t !== "PL" && res.length > 14) {
+    const mineComp = (res.find(r => r.h === mine || r.a === mine) || {}).comp;
+    res = res.filter(r => r.h === mine || r.a === mine || (C(r.h) && C(r.h).div === "PL") || (C(r.a) && C(r.a).div === "PL") || (mineComp && r.comp === mineComp && res.length < 40)).slice(0, 24);
+  }
+  const nw = S.news.slice(0, 6).filter(n => !n.includes("TRANSFER") || n.includes(myClub() ? myClub().name : "~"));
   view = "home";
-  sheet(`Matchday ${md} round-up`, `<table class="t">${res.map(r => `<tr class="${[r.h, r.a].includes(S.mgr.club) ? "me" : ""}"><td class="l" style="text-align:end;width:42%">${esc(short(C(r.h)))}</td><td style="text-align:center"><b>${r.hg}–${r.ag}</b></td><td class="l" style="width:42%">${esc(short(C(r.a)))}</td></tr>`).join("")}</table>
+  sheet(L.label ? L.label.charAt(0).toUpperCase() + L.label.slice(1) : "Round-up", `<table class="t">${res.map(r => `<tr class="${[r.h, r.a].includes(mine) ? "me" : ""}"><td class="l" style="text-align:end;width:40%">${esc(shortName(r.h))}</td><td style="text-align:center"><b>${r.hg}–${r.ag}</b>${r.pens ? `<br><span class="small muted">${r.pens[0]}–${r.pens[1]} pens</span>` : r.et ? `<br><span class="small muted">aet</span>` : ""}</td><td class="l" style="width:40%">${esc(shortName(r.a))}</td></tr>`).join("")}</table>
     ${nw.length ? `<h3 style="margin-top:14px">News</h3>${nw.map(n => `<p class="small" style="margin:4px 0">${esc(n)}</p>`).join("")}` : ""}
     ${S.jobOffers.length ? `<p class="warn"><b>★ You have job offers in the Job centre.</b></p>` : ""}
-    <p><button class="btn pri block" data-r="ok">Continue</button></p>`).then(() => render());
+    <p><button class="btn pri block" data-r="ok">Continue</button></p>`).then(() => { catchUp(); render(); });
   render();
 }
 function seasonEnd() {
   const yr = S.year, sm = endSeason();
   save(true);
-  const u = sm.user;
+  const u = sm.user, e = sm.euro || {};
+  const q = S.nextEuro || { ucl: [], uel: [] }, mine = S.mgr.club;
+  const nextEu = mine ? (q.ucl.includes(mine) ? "You'll play in the Champions League next season." : q.uel.includes(mine) ? "You'll play in the Europa League next season." : "") : "";
   app.innerHTML = `<div class="hero"><p class="small">End of season ${esc(seasonLabel(yr))}</p><h1 style="font-size:40px">${esc(C(sm.champion).name)} are champions</h1>
-    ${u ? `<p>You finished <b>${u.pos}${ordinal(u.pos)}</b> with ${esc(u.club)} (target ${u.target}${ordinal(u.target)}). Reputation ${u.rep >= 0 ? "+" : ""}${u.rep} → ${Math.round(S.mgr.rep)} (${repLabel(S.mgr.rep)}). You earned ${u.pts} skill points.${u.dismissed ? (S.sandbox ? " <b>Your club went down. Pick a new club in the Job centre.</b>" : " <b>The board has dismissed you.</b>") : ""}</p>` : ""}</div>
+    ${u ? `<p>You finished <b>${u.pos}${ordinal(u.pos)}</b> with ${esc(u.club)} (target ${u.target}${ordinal(u.target)}). Reputation ${u.rep >= 0 ? "+" : ""}${u.rep} → ${Math.round(S.mgr.rep)} (${repLabel(S.mgr.rep)}). You earned ${u.pts} skill points. ${esc(nextEu)}${u.dismissed ? (S.sandbox ? " <b>Your club went down. Pick a new club in the Job centre.</b>" : " <b>The board has dismissed you.</b>") : ""}</p>` : ""}</div>
   <div class="wrap">
-    <div class="card"><h3>Final table</h3><table class="t"><tr><th class="l">#</th><th class="l">Club</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr>${sm.table.map(([k, r], i) => `<tr class="${u && C(k).name === u.club ? "me" : ""}"><td class="l">${i + 1}</td><td class="l ${i >= 17 ? "bad" : i < 4 ? "good" : ""}">${esc(short(C(k)))}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf - r.ga}</td><td><b>${r.pts}</b></td></tr>`).join("")}</table></div>
+    <div class="card"><h3>Trophies</h3><div class="kv"><div>Premier League</div><div><b>${esc(C(sm.champion).name)}</b></div>
+      ${e.fac ? `<div>FA Cup</div><div><b>${esc(C(e.fac).name)}</b></div>` : ""}${e.ucl ? `<div>Champions League</div><div><b>${esc(C(e.ucl).name)}</b></div>` : ""}${e.uel ? `<div>Europa League</div><div><b>${esc(C(e.uel).name)}</b></div>` : ""}
+      ${S.foreign ? ["ESP", "ITA", "GER", "FRA"].map(lg => `<div>${LEAGUE_NAMES[lg]}</div><div>${esc(C(S.foreign[lg][0]).name)}</div>`).join("") : ""}</div></div>
+    <div class="card"><h3>Final table</h3><table class="t"><tr><th class="l">#</th><th class="l">Club</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr>${sm.table.map(([k, r], i) => `<tr class="${u && C(k).name === u.club ? "me" : ""}"><td class="l">${i + 1}</td><td class="l ${i >= 17 ? "bad" : i < 4 ? "good" : ""}">${esc(shortName(k))}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf - r.ga}</td><td><b>${r.pts}</b></td></tr>`).join("")}</table></div>
     <div class="card"><h3>Awards</h3><div class="kv">${Object.entries(sm.awards).map(([k, [n, c, note]]) => `<div>${esc(k)}</div><div><b>${esc(n)}</b><br><span class="small muted">${esc(c)} · ${esc(note)}</span></div>`).join("")}</div></div>
     <div class="card"><p class="bad"><b>Relegated:</b> ${sm.relegated.map(k => esc(C(k).name)).join(", ")}</p><p class="good"><b>Promoted:</b> ${sm.promoted.map(k => esc(C(k).name)).join(", ")}</p>
       ${sm.leftFree && sm.leftFree.length ? `<p class="warn small"><b>Left on free transfers:</b> ${sm.leftFree.map(esc).join(", ")}</p>` : ""}
       ${sm.retiredFormer && sm.retiredFormer.length ? `<p class="small muted">Your former players who retired: ${sm.retiredFormer.map(esc).join(", ")}. Some may now be available as staff.</p>` : ""}</div>
-    ${sm.youth ? `<div class="card"><h3>Youth intake</h3>${sm.youth.map(([n, p, o, pt]) => `<p class="small" style="margin:4px 0">${esc(n)} (${p}) · OVR ${o} · POT ${pt}</p>`).join("")}</div>` : ""}
+    ${sm.youth ? `<div class="card"><h3>Youth intake (joins your U21s)</h3>${sm.youth.map(([n, p, o, pt]) => `<p class="small" style="margin:4px 0">${esc(n)} (${p}) · OVR ${o} · POT ${pt}</p>`).join("")}</div>` : ""}
     <button class="btn pri block" data-a="go" data-v="home">On to ${esc(seasonLabel(S.year))}</button></div>`;
 }
 
@@ -459,35 +602,54 @@ function seasonEnd() {
 function playerRow(p, right) {
   const st = p.injury ? `<span class="bad small"> · INJ ${p.injury}w</span>` : p.susp ? `<span class="bad small"> · SUS</span>` : p.listed ? `<span class="warn small"> · listed</span>` : "";
   const mine = p.club === S.mgr.club;
-  const sub = mine ? `${posStr(p)} · ${p.age} · <span class="${fitCls(p.fitness)}">${Math.round(p.fitness)}%</span> · <span class="${moraleTxt(p.morale)[1]}">${moraleTxt(p.morale)[0]}</span> · ${p.season.apps}/${p.season.goals}/${p.season.assists}`
-    : `${posStr(p)} · ${p.age} · ${p.club ? esc(short(C(p.club))) : "Free agent"}${p.club ? ` · ${money(value(p))}` : ""} · POT ${knownPot(p)}`;
-  return `<button class="li" data-a="player" data-v="${p.id}">${ovrB(p.ovr)}<span class="main"><span class="nm">${esc(p.name)}${isFormer(p.id) && !mine ? ' <span class="warn">★</span>' : ""}</span><span class="sub">${sub}${st}</span></span>${right || ""}</button>`;
+  const tags = (p.u21 ? ' <span class="pill">U21</span>' : "") + (p.loan && mine ? ' <span class="pill">loan</span>' : "") + (isFormer(p.id) && !mine ? ' <span class="warn">★</span>' : "");
+  const sub = mine ? `${posStr(p)} · ${p.age} · <span class="${fitCls(p.fitness)}">${Math.round(p.fitness)}%</span> · <span class="${moraleTxt(p.morale)[1]}">${moraleTxt(p.morale)[0]}</span> · ${p.u21 ? `U21 ${p.u21s.apps}/${p.u21s.goals}` : `${p.season.apps}/${p.season.goals}/${p.season.assists}`}`
+    : p.loan && p.club === null ? "" : `${posStr(p)} · ${p.age} · ${p.club ? esc(shortName(p.club)) + (C(p.club).div !== "PL" ? ` (${esc(LEAGUE_NAMES[C(p.club).div] || "")})` : "") : "Free agent"}${p.club ? ` · ${money(value(p))}` : ""}${p.loan ? " · on loan" : ""} · POT ${knownPot(p)}`;
+  return `<button class="li" data-a="player" data-v="${p.id}">${ovrB(p.ovr)}<span class="main"><span class="nm">${esc(p.name)}${tags}</span><span class="sub">${sub}${st}</span></span>${right || ""}</button>`;
 }
 VIEWS.squad = () => {
-  const c = myClub(); const sq = squad(c.key);
+  const c = myClub(); const all = squad(c.key); const t = tab.sq || "first";
   const ord = {}; POS.forEach((p, i) => ord[p] = i);
-  if (sortBy === "pos") sq.sort((a, b) => ord[pos0(a)] - ord[pos0(b)] || b.ovr - a.ovr); else sq.sort((a, b) => b.ovr - a.ovr);
+  const srt = a => sortBy === "pos" ? a.sort((x, y) => ord[pos0(x)] - ord[pos0(y)] || y.ovr - x.ovr) : a.sort((x, y) => y.ovr - x.ovr);
+  const first = srt(all.filter(p => !p.u21)), u21 = srt(all.filter(p => p.u21)), out = loanedOut(c.key);
+  const tabs = `<div class="seg"><button class="${t === "first" ? "on" : ""}" data-a="sqtab" data-v="first">First team (${first.length})</button><button class="${t === "u21" ? "on" : ""}" data-a="sqtab" data-v="u21">U21 (${u21.length})</button><button class="${t === "out" ? "on" : ""}" data-a="sqtab" data-v="out">Out on loan (${out.length})</button></div>`;
+  let body;
+  if (t === "u21") body = `<p class="small muted">U21 players play their own matches, develop faster than unused reserves and can't be picked for the first team until promoted. Set a development focus or retrain a position from a player's profile. OVR change this season shown.</p>
+    <div class="card"><div class="list">${u21.map(p => playerRow(p, `<span class="small ${p.ovr - p.ovrStart > 0 ? "good" : "muted"}">${p.ovr - p.ovrStart >= 0 ? "+" : ""}${p.ovr - p.ovrStart}</span>`)).join("") || "<p class='muted'>No U21 players. Move players aged 21 or under here from their profile; academy intakes join automatically.</p>"}</div></div>`;
+  else if (t === "out") body = `<div class="card"><div class="list">${out.map(p => `<button class="li" data-a="player" data-v="${p.id}">${ovrB(p.ovr)}<span class="main"><span class="nm">${esc(p.name)}</span><span class="sub">At ${esc(C(p.club).name)} · ${p.season.apps} apps, ${p.season.goals} goals · they pay ${Math.round(p.loan.pct * 100)}% of wages</span></span></button>`).join("") || "<p class='muted'>Nobody out on loan. Loan players out from their profile while the window is open.</p>"}</div></div>`;
+  else body = `<div class="card"><div class="list">${first.map(p => playerRow(p)).join("")}</div></div>`;
   return `<div class="seg"><button class="${sortBy === "pos" ? "on" : ""}" data-a="sort" data-v="pos">By position</button><button class="${sortBy === "ovr" ? "on" : ""}" data-a="sort" data-v="ovr">By rating</button><button data-a="plan">Season plan</button></div>
-  <p class="small muted">${sq.length} players · Strength ${strength(c.key).toFixed(1)} · Wages £${wageBill(c.key)}k of £${c.wb}k/wk · Apps/Goals/Assists shown</p>
-  <div class="card"><div class="list">${sq.map(p => playerRow(p)).join("")}</div></div>`;
+  ${tabs}<p class="small muted">Strength ${strength(c.key).toFixed(1)} · Wages £${wageBill(c.key)}k of £${c.wb}k/wk · Apps/Goals/Assists (league)</p>${body}`;
 };
 async function playerSheet(id) {
-  const p = P(id); const mine = S.mgr.club && p.club === S.mgr.club;
+  const p = P(id); if (!p) return;
+  const mc = S.mgr.club, mine = mc && p.club === mc, onLoanHere = mine && p.loan, loanOut = p.loan && p.loan.from === mc;
   const st = p.season, cr = p.career, mt = moraleTxt(p.morale);
   const ps = S.mgr.pstats[p.id];
   let acts = "";
   if (p.retired) acts = "";
-  else if (mine) acts = `<div class="row2"><button class="btn" data-r="renew">New contract</button><button class="btn" data-r="list">${p.listed ? "Unlist" : "Transfer list"}</button><button class="btn" data-r="offer">Offer to clubs</button><button class="btn dang" data-r="release">Release</button></div>`;
-  else if (S.mgr.club) acts = `<div class="row2">${p.club ? `<button class="btn pri" data-r="bid">Make a bid</button>` : `<button class="btn pri" data-r="sign">Offer contract</button>`}<button class="btn" data-r="scout">Scout (${S.scout} left)</button><button class="btn" data-r="short">${S.shortlist.includes(p.id) ? "Remove from shortlist" : "Shortlist"}</button></div>`;
-  const intr = !mine && S.mgr.club && !p.retired ? interest(p, S.mgr.club)[1] : null;
+  else if (loanOut) acts = `<p class="small muted">On loan at ${esc(C(p.club).name)} until the end of the season.</p>`;
+  else if (onLoanHere) acts = `<p class="small muted">On loan from ${esc(C(p.loan.from).name)} until the end of the season. You pay ${Math.round(p.loan.pct * 100)}% of his wages.</p><div class="row2"><button class="btn" data-r="retrain">Retrain position</button><span></span></div>`;
+  else if (mine) acts = `<div class="row2"><button class="btn" data-r="renew">New contract</button><button class="btn" data-r="list">${p.listed ? "Unlist" : "Transfer list"}</button>
+      ${p.age <= 21 ? `<button class="btn" data-r="u21">${p.u21 ? "Promote to first team" : "Move to U21s"}</button>` : ""}<button class="btn" data-r="focus">Development focus</button>
+      <button class="btn" data-r="retrain">Retrain position</button><button class="btn" data-r="loanout">Loan out</button>
+      <button class="btn" data-r="offer">Offer to clubs</button><button class="btn dang" data-r="release">Release</button></div>`;
+  else if (mc) acts = p.loan ? `<p class="small muted">On loan at ${esc(C(p.club).name)} from ${esc(C(p.loan.from).name)}.</p><div class="row2"><button class="btn" data-r="short">${S.shortlist.includes(p.id) ? "Remove from shortlist" : "Shortlist"}</button></div>`
+    : `<div class="row2">${p.club ? `<button class="btn pri" data-r="bid">Make a bid</button><button class="btn" data-r="loanin">Ask to loan</button>` : `<button class="btn pri" data-r="sign">Offer contract</button>`}<button class="btn" data-r="scout">Scout (${S.scout} left)</button><button class="btn" data-r="short">${S.shortlist.includes(p.id) ? "Remove from shortlist" : "Shortlist"}</button></div>`;
+  const intr = !mine && mc && !p.retired && !p.loan ? interest(p, mc)[1] : null;
+  const club = p.retired ? "Retired" : p.club ? `${esc(C(p.club).name)} (${esc(LEAGUE_NAMES[C(p.club).div] || "")})` : "Free agent";
   const r = await sheet(p.name, `
-    <div style="display:flex;gap:12px;align-items:center;margin-bottom:10px">${p.club ? crest(p.club, 44) : ""}<div style="flex:1"><b>${posStr(p)}</b> · Age ${p.age} · ${p.retired ? "Retired" : p.club ? esc(C(p.club).name) : "Free agent"}<br><span class="small muted">${esc(p.pers)}${p.promise && mine ? ` · Promised: ${esc(p.promise)}` : ""}</span></div><div style="text-align:center"><div class="stat">${p.ovr}</div><div class="small muted">POT ${mine ? p.pot : knownPot(p)}</div></div></div>
+    <div style="display:flex;gap:12px;align-items:center;margin-bottom:10px">${p.club ? crest(p.club, 44) : ""}<div style="flex:1"><b>${posStr(p)}</b> · Age ${p.age} · ${club}<br><span class="small muted">${esc(p.pers)}${p.promise && mine ? ` · Promised: ${esc(p.promise)}` : ""}${p.u21 ? " · U21 squad" : ""}${mine && p.focus !== "Balanced" ? ` · Focus: ${esc(p.focus)}` : ""}</span></div><div style="text-align:center"><div class="stat">${p.ovr}</div><div class="small muted">POT ${mine ? p.pot : knownPot(p)}</div></div></div>
     ${p.injury ? `<p class="bad small">Injured: ${esc(p.injName)}, out ${p.injury} more matchday(s)</p>` : ""}${p.susp ? `<p class="bad small">Suspended for ${p.susp} match(es)</p>` : ""}
-    <div class="kv">
-      ${p.club ? `<div>Value</div><div>${money(value(p))}${!mine ? ` (asking ~${money(askingPrice(p, S.mgr.club))})` : ""}</div><div>Wage</div><div>£${p.wage}k/wk</div><div>Contract</div><div>June ${p.ce}</div>` : p.retired ? "" : `<div>Wage expectation</div><div>~£${baseWage(p.ovr)}k/wk</div>`}
+    ${p.retrain && mine ? `<p class="small">Retraining as ${p.retrain.pos}: ${Math.round(p.retrain.prog)}%</p><div class="bar"><i style="width:${p.retrain.prog}%;background:var(--acc)"></i></div>` : ""}
+    <div class="kv" style="margin-top:8px">
+      ${p.club ? `<div>Value</div><div>${money(value(p))}${!mine && !p.loan ? ` (asking ~${money(askingPrice(p, mc))})` : ""}</div><div>Wage</div><div>£${p.wage}k/wk</div><div>Contract</div><div>June ${p.ce}</div>` : p.retired ? "" : `<div>Wage expectation</div><div>~£${baseWage(p.ovr)}k/wk</div>`}
       <div>Fitness</div><div class="${fitCls(p.fitness)}">${Math.round(p.fitness)}%</div><div>Morale</div><div class="${mt[1]}">${mt[0]}</div>
       <div>Form</div><div>${p.form.map(x => x.toFixed(1)).join(" ") || "-"}</div>
-      <div>This season</div><div>${st.apps} apps, ${st.goals} goals, ${st.assists} assists${st.apps ? `, avg ${avgR(p).toFixed(2)}` : ""}</div>
+      <div>League</div><div>${st.apps} apps, ${st.goals} goals, ${st.assists} assists${st.apps ? `, avg ${avgR(p).toFixed(2)}` : ""}</div>
+      <div>Cups & Europe</div><div>${p.cup.apps} apps, ${p.cup.goals} goals</div>
+      ${p.u21s && p.u21s.apps ? `<div>U21s</div><div>${p.u21s.apps} apps, ${p.u21s.goals} goals</div>` : ""}
+      ${mine && p.ovrStart != null ? `<div>Progress this season</div><div>${p.ovr - p.ovrStart >= 0 ? "+" : ""}${p.ovr - p.ovrStart} OVR</div>` : ""}
       <div>Career (in game)</div><div>${cr.apps + st.apps} apps, ${cr.goals + st.goals} goals</div>
       ${intr ? `<div>Interest in you</div><div>${esc(intr)}</div>` : ""}
     </div>
@@ -497,16 +659,49 @@ async function playerSheet(id) {
   if (!r) return;
   if (r === "renew") await negotiate(p, true, 0);
   else if (r === "list") { p.listed = !p.listed; toast(p.listed ? "Transfer listed." : "Removed from the list."); }
-  else if (r === "offer") {
+  else if (r === "u21") { setU21(p, !p.u21); toast(p.u21 ? `${p.name} moves to the U21s.` : `${p.name} is promoted to the first team.`); }
+  else if (r === "focus") {
+    const ks = Object.keys(FOCUS); const j = await choose(`Development focus: ${p.name}`, ks.map(k => ({ label: k + (p.focus === k ? " (current)" : ""), sub: FOCUS[k] })));
+    if (j !== null) { p.focus = ks[j]; toast(`Focus set: ${ks[j]}`); }
+  } else if (r === "retrain") {
+    const opts = POS.filter(x => !p.positions.includes(x) && x !== "GK" && pos0(p) !== "GK");
+    if (!opts.length) toast("Goalkeepers can't be retrained.");
+    else {
+      const j = await choose(`Retrain ${p.name}`, opts.map(x => ({ label: x, sub: `Current fit ${pct(posFit(p.positions, x))}${p.retrain && p.retrain.pos === x ? " · in progress" : ""}` })), "Learning a new position takes around 11 to 17 matchdays (quicker in the U21s and with a better coach).");
+      if (j !== null) { p.retrain = { pos: opts[j], prog: p.retrain && p.retrain.pos === opts[j] ? p.retrain.prog : 0 }; toast(`${p.name} starts learning ${opts[j]}.`); }
+    }
+  } else if (r === "loanout") {
+    if (!windowOpen()) toast("The transfer window is closed.");
+    else {
+      const offers = loanOutOffers(p);
+      if (!offers.length) await info("No takers", `<p>No clubs want ${esc(p.name)} on loan right now.</p>`);
+      else {
+        const j = await choose(`Loan ${p.name} out`, offers.map(o => ({ label: esc(C(o.club).name), sub: `${LEAGUE_NAMES[C(o.club).div] || ""} · would be a ${o.role} · pays ${Math.round(o.pct * 100)}% of wages`, right: crest(o.club, 32) })), "He returns at the end of the season.");
+        if (j !== null) { doLoan(p, offers[j].club, offers[j].pct, 0); toast(`${p.name} joins ${C(offers[j].club).name} on loan.`); }
+      }
+    }
+  } else if (r === "offer") {
     if (!windowOpen()) toast("The transfer window is closed.");
     else { const b = offerToClubs(p); await info("Offers", b.length ? b.map(x => `<p>${esc(C(x.club).name)}: <b>${money(x.fee)}</b></p>`).join("") + `<p class="small muted">Respond in Transfers → Offers.</p>` : "<p>No clubs are interested right now.</p>"); }
   } else if (r === "release") {
     if (await confirmBox(`Release ${p.name}?`, `<p>Paying off his contract costs ${money(releaseCost(p))}.</p>`, "Release")) { releasePlayer(p); toast(`${p.name} released.`); }
   } else if (r === "bid") await makeBid(p);
+  else if (r === "loanin") await loanIn(p);
   else if (r === "sign") await negotiate(p, false, 0);
   else if (r === "scout") { if (S.scout <= 0) toast("No scouting reports left this matchday."); else { const e = scoutP(p); toast(`Scout report: potential around ${e}.`); } await playerSheet(id); }
   else if (r === "short") { if (S.shortlist.includes(p.id)) S.shortlist = S.shortlist.filter(x => x !== p.id); else S.shortlist.push(p.id); toast("Shortlist updated."); }
   render();
+}
+async function loanIn(p) {
+  const c = myClub();
+  const j = await choose(`Loan ${p.name} until the end of the season`, [
+    { label: "Pay 50% of his wages", sub: `£${Math.round(p.wage * .5)}k/wk` }, { label: "Pay 75% of his wages", sub: `£${Math.round(p.wage * .75)}k/wk` },
+    { label: "Pay all his wages", sub: `£${p.wage}k/wk` }, { label: "All wages plus a £2m loan fee", sub: "Most likely to be accepted" }], `${esc(C(p.club).name)} decide whether to let him go.`);
+  if (j === null) return;
+  const pct_ = [.5, .75, 1, 1][j], fee = j === 3 ? 2 : 0;
+  const [ok, txt] = loanInRequest(p, pct_, fee);
+  await info(ok ? "Loan agreed" : "Loan rejected", `<p>${esc(txt)}</p>`);
+  if (ok) save(true);
 }
 async function makeBid(p) {
   const c = myClub();
@@ -616,7 +811,7 @@ VIEWS.tactics = () => {
 };
 async function pickSlot(si) {
   const c = myClub(), slots = slotsOf(c.tactic.f); const [lu] = userLineup(); const lineup = lu.slice();
-  const cands = squad(c.key).filter(avail).sort((a, b) => b.ovr * posFit(b.positions, slots[si]) - a.ovr * posFit(a.positions, slots[si])).slice(0, 18);
+  const cands = squad(c.key).filter(p => avail(p) && !p.u21).sort((a, b) => b.ovr * posFit(b.positions, slots[si]) - a.ovr * posFit(a.positions, slots[si])).slice(0, 18);
   const j = await choose(`Pick for ${slots[si]}`, cands.map(p => ({ label: esc(p.name) + (lineup.includes(p.id) ? ' <span class="muted small">(in XI)</span>' : ""), sub: `${posStr(p)} · ${pct(posFit(p.positions, slots[si]))} fit · condition ${Math.round(p.fitness)}%`, right: ovrB(p.ovr) })));
   if (j === null) return;
   const nid = cands[j].id, at = lineup.indexOf(nid);
@@ -630,13 +825,14 @@ VIEWS.transfers = () => {
   const tabs = [["search", "Search"], ["short", `Shortlist (${S.shortlist.length})`], ["fa", "Free agents"], ["former", "Former players"], ["offers", `Offers (${S.offers.filter(o => P(o.pid).club === S.mgr.club).length})`], ["news", "News"]];
   let body = "";
   if (t === "search") {
-    const f = tab.f || { name: "", pos: "", min: 72, age: 40, max: 200 };
+    const f = tab.f || { name: "", pos: "", min: 72, age: 40, max: 200, lg: "" };
     const res = tab.res;
     body = `<div class="card"><div class="row2"><div><label class="f" for="sn">Name</label><input id="sn" type="text" value="${esc(f.name)}"></div>
       <div><label class="f" for="sp">Position</label><select id="sp"><option value="">Any</option>${POS.map(p => `<option ${f.pos === p ? "selected" : ""}>${p}</option>`).join("")}</select></div>
       <div><label class="f" for="so">Min OVR</label><input id="so" type="number" inputmode="numeric" value="${f.min}"></div>
       <div><label class="f" for="sa">Max age</label><input id="sa" type="number" inputmode="numeric" value="${f.age}"></div></div>
-      <label class="f" for="sx">Max value (£m)</label><input id="sx" type="number" inputmode="decimal" value="${f.max}">
+      <div class="row2"><div><label class="f" for="sx">Max value (£m)</label><input id="sx" type="number" inputmode="decimal" value="${f.max}"></div>
+      <div><label class="f" for="sl">League</label><select id="sl">${[["", "Any"], ["PL", "Premier League"], ["CH", "Championship"], ["ESP", "La Liga"], ["ITA", "Serie A"], ["GER", "Bundesliga"], ["FRA", "Ligue 1"], ["FA", "Free agents"]].map(([v, l]) => `<option value="${v}" ${f.lg === v ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
       <p><button class="btn pri block" data-a="search">Search</button></p></div>
       ${res ? `<div class="card"><p class="small muted">${res.length} players${res.length > 60 ? ", showing the top 60" : ""}</p><div class="list">${res.slice(0, 60).map(id => P(id)).filter(p => p.club !== S.mgr.club && !p.retired).map(p => playerRow(p)).join("") || "<p class='muted'>No matches.</p>"}</div></div>` : ""}`;
   } else if (t === "short") {
@@ -671,26 +867,60 @@ async function offerResp(i) {
 }
 
 // ---------------------------------------------------------------- more screens
+VIEWS.cups = () => {
+  const t = tab.cup || "fac", mine = S.mgr.club;
+  const tabs = `<div class="seg"><button class="${t === "fac" ? "on" : ""}" data-a="cuptab" data-v="fac">FA Cup</button><button class="${t === "ucl" ? "on" : ""}" data-a="cuptab" data-v="ucl">Champions League</button><button class="${t === "uel" ? "on" : ""}" data-a="cuptab" data-v="uel">Europa League</button></div>`;
+  const tieRow = (h, a, score, extra) => `<tr class="${[h, a].includes(mine) ? "me" : ""}"><td class="l" style="text-align:end;width:40%">${esc(shortName(h))}</td><td style="text-align:center"><b>${score}</b>${extra ? `<br><span class="small muted">${extra}</span>` : ""}</td><td class="l" style="width:40%">${esc(shortName(a))}</td></tr>`;
+  let body = "";
+  if (t === "fac") {
+    const F = S.fac;
+    if (!F) body = "<p class='muted'>No FA Cup this season.</p>";
+    else {
+      if (F.winner) body += `<div class="card"><h3>🏆 ${esc(C(F.winner).name)} won the FA Cup</h3></div>`;
+      else if (F.round < 6) {
+        const r = FAC_ROUNDS[F.round];
+        const my = F.ties.filter(x => x.includes(mine)), others = F.ties.filter(x => !x.includes(mine)).sort((x, y) => strength(y[0]) + strength(y[1]) - strength(x[0]) - strength(x[1]));
+        body += `<div class="card"><h3>${FAC_NAMES[r]}${r === "SF" || r === "F" ? " (Wembley)" : ""}</h3><p class="small muted">Single match; extra time and penalties if level.</p>
+          <table class="t">${my.concat(others).slice(0, 32).map(([h, a]) => tieRow(h, a, "v", "")).join("")}</table></div>`;
+      }
+      body += F.hist.slice().reverse().map(hh => `<div class="card"><h3>${FAC_NAMES[hh.r]} results</h3><table class="t">${hh.res.filter(x => x.h === mine || x.a === mine).concat(hh.res.filter(x => x.h !== mine && x.a !== mine && (isReal(x.h) || isReal(x.a)))).slice(0, 20).map(x => tieRow(x.h, x.a, `${x.hg}–${x.ag}`, x.pens ? `${x.pens[0]}–${x.pens[1]} pens` : x.et ? "aet" : "")).join("")}</table></div>`).join("");
+    }
+  } else {
+    const E = S.eu && S.eu[t];
+    if (!E) body = `<div class="card"><p class="muted">No ${EU_NAME[t]} this season for this career. It starts next season: finish in the top 4 for the Champions League, or 5th (or win the FA Cup) for the Europa League.</p></div>`;
+    else {
+      if (E.winner) body += `<div class="card"><h3>🏆 ${esc(C(E.winner).name)} won the ${EU_NAME[t]}</h3></div>`;
+      if (E.stage !== "LP" && E.stage !== "done") {
+        body += `<div class="card"><h3>${EU_STAGE[E.stage]}</h3><table class="t">${E.ties.map(x => tieRow(x.b, x.a, x.l1 ? `${x.l1[0]}–${x.l1[1]}` : "v", E.stage === "F" ? "Final" : x.l1 ? "1st leg" : "")).join("")}</table></div>`;
+      }
+      body += E.hist.slice().reverse().map(hh => `<div class="card"><h3>${EU_STAGE[hh.st]}</h3><table class="t">${hh.ties.map(x => x.l2 ? tieRow(x.a, x.b, `${x.l2[0]}–${x.l2[1]}`, `agg ${x.l2[0] + x.l1[1]}–${x.l2[1] + x.l1[0]}${x.pens ? `, ${x.pens[0]}–${x.pens[1]} pens` : x.et ? " aet" : ""} · ${shortName(x.w)} through`) : tieRow(x.a, x.b, x.pens ? "pens" : "F", `${shortName(x.w)} win`)).join("")}</table></div>`).join("");
+      const rows = euSorted(E);
+      body += `<div class="card scroll"><h3>League phase table</h3><p class="small muted">Top 8 go to the round of 16 · 9th–24th play a knockout play-off · 25th–36th out</p><table class="t"><tr><th class="l">#</th><th class="l">Club</th><th>P</th><th>GD</th><th>Pts</th></tr>${rows.map(([k, r], i) => `<tr class="${k === mine ? "me" : ""}"><td class="l ${i < 8 ? "good" : i < 24 ? "warn" : "muted"}">${i + 1}</td><td class="l">${esc(shortName(k))} <span class="small muted">${esc(LITE[k] ? LITE[k].country : C(k).div === "PL" ? "ENG" : C(k).div)}</span></td><td>${r.p}</td><td>${r.gf - r.ga}</td><td><b>${r.pts}</b></td></tr>`).join("")}</table></div>`;
+    }
+  }
+  return tabs + body;
+};
 VIEWS.more = () => {
   const items = S.mgr.club
-    ? [["table", "League table", "Standings and form"], ["fixtures", "Fixtures & results", "Your season"], ["stats", "Season leaders", "Goals, assists, ratings"], ["contracts", "Contracts", "Renewals and expiries"], ["inbox", `Inbox (${unread()})`, "Messages"], ["club", "Club & board", "Confidence and finances"], ["manager", "Manager profile", "Skills, styles, honours"], ["staff", "Staff", "Backroom team"], ["jobs", "Job centre", "Vacancies and offers"], ["legacy", "Legacy", "Career, Hall of Fame, history"], ["savemenu", "Save & backup", "Backup code, new career"], ["settings", "Settings", "Match speed, subs"]]
-    : [["fixtures", "Results", "Latest round"], ["stats", "Season leaders", "Goals, assists, ratings"], ["inbox", `Inbox (${unread()})`, "Messages"], ["legacy", "Legacy", "Career, Hall of Fame, history"], ["savemenu", "Save & backup", "Backup code, new career"], ["settings", "Settings", "Match speed"]];
-  return `<div class="card"><div class="list">${items.map(([k, l, s]) => `<button class="li" data-a="go" data-v="${k}"><span class="main"><span class="nm">${l}</span><span class="sub">${s}</span></span><span class="muted">›</span></button>`).join("")}</div></div>`;
+    ? [["table", "League table", "Standings and form"], ["cups", "Cups & Europe", "FA Cup, Champions League, Europa League"], ["fixtures", "Results & fixtures", "All competitions"], ["stats", "Season leaders", "Goals, assists, ratings"], ["contracts", "Contracts", "Renewals and expiries"], ["inbox", `Inbox (${unread()})`, "Messages"], ["club", "Club & board", "Confidence and finances"], ["manager", "Manager profile", "Skills, styles, honours"], ["staff", "Staff", "Backroom team"], ["jobs", "Job centre", "Vacancies and offers"], ["legacy", "Legacy", "Career, Hall of Fame, history"], ["savemenu", "Save & backup", "Backup code"], ["settings", "Settings", "Match speed, subs"]]
+    : [["cups", "Cups & Europe", "Draws and results"], ["fixtures", "Results", "Latest results"], ["stats", "Season leaders", "Goals, assists, ratings"], ["inbox", `Inbox (${unread()})`, "Messages"], ["legacy", "Legacy", "Career, Hall of Fame, history"], ["savemenu", "Save & backup", "Backup code"], ["settings", "Settings", "Match speed"]];
+  return `<div class="card"><div class="list">${items.map(([k, l, s]) => `<button class="li" data-a="go" data-v="${k}"><span class="main"><span class="nm">${l}</span><span class="sub">${s}</span></span><span class="muted">›</span></button>`).join("")}</div></div>
+  <button class="btn block" data-a="mainMenu">Main menu (switch career)</button>`;
 };
 VIEWS.table = () => `<div class="card scroll"><table class="t"><tr><th class="l">#</th><th class="l">Club</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th><th class="l">Form</th></tr>${sortedTable().map(([k, r], i) => `<tr class="${k === S.mgr.club ? "me" : ""}"><td class="l">${i + 1}</td><td class="l ${i >= 17 ? "bad" : i < 4 ? "good" : ""}">${esc(short(C(k)))}</td><td>${r.p}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf - r.ga}</td><td><b>${r.pts}</b></td><td class="l">${r.form.map(x => `<span class="${x === "W" ? "good" : x === "L" ? "bad" : "muted"}">${x}</span>`).join("")}</td></tr>`).join("")}</table><p class="small muted">Top 4 Champions League · 18th-20th relegated</p></div>`;
 VIEWS.fixtures = () => {
   const k = S.mgr.club;
-  if (!k || !S.table[k]) { const md = Math.max(1, S.md - 1); return `<div class="card"><h3>Matchday ${md}</h3><table class="t">${(S.results[md] || []).map(r => `<tr><td class="l">${esc(short(C(r.h)))}</td><td><b>${r.hg}–${r.ag}</b></td><td class="l">${esc(short(C(r.a)))}</td></tr>`).join("")}</table></div>`; }
-  let rows = "";
-  for (let md = 1; md <= 38; md++) {
-    const f = fixtureFor(k, md); if (!f) continue;
-    const [h, a] = f, opp = h === k ? a : h;
-    const r = (S.results[md] || []).find(x => x.h === h && x.a === a);
-    let res = "";
-    if (r) { const my = h === k ? r.hg : r.ag, th = h === k ? r.ag : r.hg; res = `<b class="${my > th ? "good" : my < th ? "bad" : "warn"}">${r.hg}–${r.ag}</b>`; }
-    rows += `<tr class="${md === S.md ? "me" : ""}"><td class="l">${md}</td><td class="l">${h === k ? "H" : "A"}</td><td class="l">${esc(C(opp).name)}</td><td>${res}</td></tr>`;
+  const res = (S.myRes || []).filter(r => r.year === S.year).slice().reverse();
+  let up = "";
+  if (k && S.table[k]) {
+    for (let md = S.md; md <= Math.min(38, S.md + 9); md++) {
+      const f = fixtureFor(k, md); if (!f) continue;
+      const [h, a] = f, opp = h === k ? a : h;
+      up += `<tr><td class="l">${md}</td><td class="l">${h === k ? "H" : "A"}</td><td class="l">${esc(C(opp).name)}</td></tr>`;
+    }
   }
-  return `<div class="card"><table class="t"><tr><th class="l">MD</th><th class="l"></th><th class="l">Opponent</th><th>Result</th></tr>${rows}</table></div>`;
+  return `<div class="card"><h3>Your results this season</h3>${res.length ? `<table class="t">${res.map(r => { const my = r.h === k ? r.hg : r.ag, th = r.h === k ? r.ag : r.hg; return `<tr><td class="l small muted">${esc(r.label.split(" · ")[0])}</td><td class="l">${esc(shortName(r.h))} v ${esc(shortName(r.a))}</td><td><b class="${my > th ? "good" : my < th ? "bad" : "warn"}">${r.hg}–${r.ag}</b>${r.pens ? `<br><span class="small muted">${r.pens[0]}–${r.pens[1]} p</span>` : ""}</td></tr>`; }).join("")}</table>` : "<p class='muted'>No matches yet.</p>"}</div>
+  ${up ? `<div class="card"><h3>Upcoming Premier League fixtures</h3><table class="t"><tr><th class="l">MD</th><th class="l"></th><th class="l">Opponent</th></tr>${up}</table><p class="small muted">Cup and European ties appear on the home screen as they come up. See Cups & Europe for draws.</p></div>` : ""}`;
 };
 VIEWS.stats = () => {
   const ps = Object.values(S.players).filter(p => p.club && S.table[p.club] && !p.retired);
@@ -700,7 +930,7 @@ VIEWS.stats = () => {
     `<div class="card"><h3>Average rating</h3><table class="t">${elig.sort((a, b) => avgR(b) - avgR(a)).slice(0, 10).map(p => `<tr><td class="l">${esc(p.name)}</td><td class="l muted">${esc(short(C(p.club)))}</td><td><b>${avgR(p).toFixed(2)}</b></td></tr>`).join("")}</table></div>`;
 };
 VIEWS.contracts = () => {
-  const sq = squad(S.mgr.club).sort((a, b) => a.ce - b.ce || b.ovr - a.ovr);
+  const sq = squad(S.mgr.club).filter(p => !p.loan).sort((a, b) => a.ce - b.ce || b.ovr - a.ovr);
   return `<p class="small muted">Tap a player to renew. Red = expires this summer.</p><div class="card"><div class="list">${sq.map(p => `<button class="li" data-a="renewP" data-v="${p.id}">${ovrB(p.ovr)}<span class="main"><span class="nm">${esc(p.name)}</span><span class="sub">${pos0(p)} · ${p.age} · £${p.wage}k/wk · <span class="${p.ce <= S.year + 1 ? "bad" : ""}">June ${p.ce}</span>${p.promise ? ` · ${esc(p.promise)}` : ""}</span></span></button>`).join("")}</div></div>`;
 };
 VIEWS.inbox = () => `<div class="row2" style="margin-bottom:10px"><button class="btn" data-a="readAll">Mark all read</button><span></span></div><div class="card"><div class="list">${S.inbox.map((m, i) => `<button class="li" data-a="openMsg" data-v="${i}"><span class="main"><span class="nm">${m.read ? "" : '<span class="warn">● </span>'}${esc(m.title)}</span><span class="sub">${esc(m.when)}</span></span></button>`).join("") || "<p class='muted'>No messages.</p>"}</div></div>`;
@@ -747,12 +977,12 @@ VIEWS.legacy = () => {
   return `<div class="card scroll"><h3>Your career</h3>${m.career.length ? `<table class="t"><tr><th class="l">Season</th><th class="l">Club</th><th>Pos</th><th>Tgt</th><th>Pts</th><th class="l">Honours</th></tr>${m.career.map(r => `<tr><td class="l">${esc(r.year)}</td><td class="l">${esc(r.club)}</td><td>${r.pos}</td><td>${r.target}</td><td>${r.pts}</td><td class="l small">${esc(r.honours.join(", "))}</td></tr>`).join("")}</table>` : "<p class='muted'>No completed seasons yet.</p>"}</div>
   <div class="card"><h3>Hall of Fame</h3>${hof.length ? `<table class="t"><tr><th class="l">Player</th><th>Apps</th><th>Gls</th><th>Ast</th><th class="l">Now</th></tr>${hof.map(([id, [a, g, s]]) => { const p = P(+id); return `<tr><td class="l">${esc(p.name)}</td><td>${a}</td><td>${g}</td><td>${s}</td><td class="l small muted">${p.retired ? "Retired" : p.club ? esc(short(C(p.club))) : "Free"}</td></tr>`; }).join("")}</table>` : "<p class='muted'>Play some matches first.</p>"}</div>
   <div class="card"><h3>Roll of honour</h3><p class="small muted">2025/26: Arsenal (real season)</p>${S.history.map(h => `<p style="margin:6px 0">🏆 <b>${esc(h.year)}</b> ${esc(h.champion)} <span class="small muted">· runners-up ${esc(h.runnerUp)} · Golden Boot ${esc(h.boot[0])} (${esc(h.boot[2])})</span></p>`).join("")}</div>
-  <div class="card"><h3>Club titles in this save</h3>${Object.values(S.clubs).filter(c => c.titles.length).sort((a, b) => b.titles.length - a.titles.length).map(c => `<p style="margin:4px 0">${esc(c.name)}: ${c.titles.length} (${esc(c.titles.join(", "))})</p>`).join("") || "<p class='muted'>None yet.</p>"}</div>`;
+  <div class="card"><h3>Trophies won in this save</h3>${Object.values(S.clubs).filter(c => c.titles.length || (c.cups && c.cups.length)).sort((a, b) => (b.titles.length + b.cups.length) - (a.titles.length + a.cups.length)).map(c => `<p style="margin:6px 0"><b>${esc(c.name)}</b><br><span class="small muted">${esc(c.titles.map(t => "Premier League " + t).concat(c.cups || []).join(" · "))}</span></p>`).join("") || "<p class='muted'>None yet.</p>"}</div>`;
 };
-VIEWS.savemenu = () => `<div class="card"><h3>Autosave</h3><p class="small muted">Your career saves automatically on this device after every action. Saves stay in this browser only, so copy a backup code now and then (and before clearing Safari data).</p>
+VIEWS.savemenu = () => `<div class="card"><h3>Autosave</h3><p class="small muted">This career (slot ${slot}) saves automatically on this phone after every action. Saves stay on this device only, so copy a backup code now and then, for example into Notes.</p>
   <button class="btn pri block" data-a="exportCode">Copy backup code</button><textarea id="expout" aria-label="Your backup code" style="margin-top:10px;display:none" readonly></textarea></div>
-  <div class="card"><h3>Restore</h3><textarea id="imp2" aria-label="Paste backup code"></textarea><p><button class="btn block" data-a="importHere">Restore from code</button></p></div>
-  <div class="card"><h3>New career</h3><button class="btn dang block" data-a="newCareer">Start a new career</button></div>`;
+  <div class="card"><h3>Restore into this slot</h3><textarea id="imp2" aria-label="Paste backup code"></textarea><p><button class="btn block" data-a="importHere">Restore from code</button></p></div>
+  <button class="btn block" data-a="mainMenu">Main menu (switch career)</button>`;
 VIEWS.settings = () => `<div class="card"><h3>Live match speed</h3><div class="seg">${Object.keys(SPEEDS).map(k => `<button class="${S.settings.speed === k ? "on" : ""}" data-a="speed" data-v="${k}">${k}</button>`).join("")}</div>
   <h3 style="margin-top:12px">In-match substitutions</h3><div class="seg"><button class="${S.settings.autoSubs ? "" : "on"}" data-a="autosubs" data-v="0">I make them</button><button class="${S.settings.autoSubs ? "on" : ""}" data-a="autosubs" data-v="1">Assistant makes them</button></div>
   <p class="small muted">Install: open the game in Safari, tap Share → Add to Home Screen. After the first visit it works offline.</p></div>`;
@@ -760,24 +990,34 @@ VIEWS.settings = () => `<div class="card"><h3>Live match speed</h3><div class="s
 // ---------------------------------------------------------------- actions
 const A = {
   go: v => go(v),
-  continueSave: () => { S = loadSaved(); view = "home"; render(); },
-  importStart: async () => { try { S = await importCode($("#imp").value); save(true); view = "home"; render(); toast("Career restored."); } catch (e) { toast("That code didn't work. Check you pasted all of it."); } },
-  importHere: async () => { try { const s = await importCode($("#imp2").value); if (await confirmBox("Restore this career?", "<p>It replaces the career on this device.</p>", "Restore")) { S = s; save(true); go("home"); toast("Career restored."); } } catch (e) { toast("That code didn't work. Check you pasted all of it."); } },
+  openSlot: v => openSlot(+v),
+  newSlot: v => newCareerForm(+v),
+  delSlot: async v => { if (await confirmBox("Delete this career?", "<p>This can't be undone. Copy a backup code first if you might want it back.</p>", "Delete")) { await ddel("slot" + v); await ddel("meta" + v); startScreen(); } },
+  mainMenu: async () => { await save(true); startScreen(); },
+  importStart: async () => {
+    let n = 0; for (let i = 1; i <= 3; i++) if (!(await dget("meta" + i))) { n = i; break; }
+    if (!n) { toast("All three slots are full. Delete a career first."); return; }
+    try { migrate(await importCode($("#imp").value)); Object.values(S.players).forEach(playerDefaults); slot = n; await save(true); view = "home"; render(); toast("Career restored."); }
+    catch (e) { S = null; toast("That code didn't work. Check you pasted all of it."); }
+  },
+  importHere: async () => { try { const s = await importCode($("#imp2").value); if (await confirmBox("Restore this career?", "<p>It replaces the career in this slot.</p>", "Restore")) { migrate(s); Object.values(S.players).forEach(playerDefaults); await save(true); go("home"); toast("Career restored."); } } catch (e) { toast("That code didn't work. Check you pasted all of it."); } },
   exportCode: async (_, b) => {
     const code = await exportCode(); const ta = $("#expout"); ta.style.display = "block"; ta.value = code;
     try { await navigator.clipboard.writeText(code); toast(`Backup code copied (${Math.round(code.length / 1024)} KB). Paste it somewhere safe, like Notes.`); }
     catch (e) { ta.select(); toast("Select the code below and copy it."); }
   },
-  newCareer: async () => { if (await confirmBox("Start over?", "<p>This replaces your current career on this device. Copy a backup code first if you want to keep it.</p>", "Start over")) { try { localStorage.removeItem(KEY); } catch (e) { } S = null; render(); } },
   kickoff: async () => { if (await confirmBox(`Start ${seasonLabel(S.year)}?`, "<p>Matchday 1 is next. The summer window stays open until Matchday 3.</p>", "Kick off")) { S.phase = "season"; render(); } },
-  advance: () => { playMatchday(); save(true); roundUp(); },
+  advance: () => { do { playSlot(); } while (S.phase === "season" && curSlot() && curSlot().t !== "PL" && !userFixture()); save(true); roundUp(); },
   playLive: () => startLive(),
   quickSim: () => quickSim(),
   seasonEnd: () => seasonEnd(),
-  liveSub, liveTac, liveRatings, liveGo,
+  liveSub, liveTac, liveRatings, liveGo, liveSwap,
+  livePause: () => { if (live) live.pauseReq = true; },
+  sqtab: v => { tab.sq = v; render(); },
+  cuptab: v => { tab.cup = v; render(); },
   liveTalk: async () => { const s = live.m.sides[live.si], o = live.m.sides[1 - live.si]; await teamTalk(s.goals > o.goals ? "winning" : s.goals < o.goals ? "losing" : "drawing", "Half-time team talk"); },
   liveSpeed: () => { const k = Object.keys(SPEEDS); S.settings.speed = k[(k.indexOf(S.settings.speed) + 1) % k.length]; renderLive(); },
-  liveSkip: () => { const sp = S.settings.speed; S.settings.speed = "instant"; clearTimeout(live.timer); const end = live.m.minute < 45 + live.extra1 ? [45 + live.extra1, "ht"] : live.m.minute < 70 ? [70, "70"] : [90 + live.extra2, "ft"]; runTo(end[0], end[1]); if (S) S.settings.speed = sp; },
+  liveSkip: () => { if (!live || !live.target) return; const sp = S.settings.speed; S.settings.speed = "instant"; clearTimeout(live.timer); runTo(live.target.end, live.target.stage); if (S) S.settings.speed = sp; },
   player: v => playerSheet(+v),
   sort: v => { sortBy = v; render(); },
   plan: () => seasonPlan(),
@@ -789,9 +1029,9 @@ const A = {
   train: v => { myClub().tactic.tr = v; toast(`Training focus: ${v}`); render(); },
   trtab: v => { tab.tr = v; render(); },
   search: () => {
-    const f = { name: $("#sn").value.trim(), pos: $("#sp").value, min: +$("#so").value || 40, age: +$("#sa").value || 45, max: +$("#sx").value || 999 };
+    const f = { name: $("#sn").value.trim(), pos: $("#sp").value, min: +$("#so").value || 40, age: +$("#sa").value || 45, max: +$("#sx").value || 999, lg: $("#sl").value };
     tab.f = f; const nm = f.name.toLowerCase();
-    tab.res = Object.values(S.players).filter(p => !p.retired && p.club !== S.mgr.club && (!nm || p.name.toLowerCase().includes(nm)) && (!f.pos || p.positions.includes(f.pos)) && p.ovr >= f.min && p.age <= f.age && (!p.club || value(p) <= f.max)).sort((a, b) => b.ovr - a.ovr).map(p => p.id);
+    tab.res = Object.values(S.players).filter(p => !p.retired && p.club !== S.mgr.club && (!nm || p.name.toLowerCase().includes(nm)) && (!f.pos || p.positions.includes(f.pos)) && p.ovr >= f.min && p.age <= f.age && (!p.club || value(p) <= f.max) && (!f.lg || (f.lg === "FA" ? !p.club : p.club && C(p.club).div === f.lg))).sort((a, b) => b.ovr - a.ovr).map(p => p.id);
     render();
   },
   offerResp: v => offerResp(+v),
@@ -837,17 +1077,7 @@ document.addEventListener("click", e => {
 });
 
 // ---------------------------------------------------------------- boot
-function start(data) {
-  if (data && data.S && data.S.mgr) S = data.S;
-  else { const s = loadSaved(); if (s && s.mgr && s.mgr.club !== undefined && s.v === 1) { S = s; } }
-  render();
-}
-if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-  navigator.serviceWorker.register("sw.js").catch(() => { });
-}
-try {
-  const hot = window.claude && window.claude.hot;
-  if (hot) { hot.snapshot(() => ({ S })); hot.ready ? hot.ready(start) : start(hot.data || {}); }
-  else start({});
-} catch (e) { start({}); }
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => { });
+document.addEventListener("visibilitychange", () => { if (document.hidden && S && !live) save(true); });
+startScreen();
 }

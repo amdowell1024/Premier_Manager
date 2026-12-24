@@ -98,8 +98,8 @@ function poisson(lh, la) {
 const newStats = () => ({ apps: 0, starts: 0, goals: 0, assists: 0, rsum: 0, motm: 0, yel: 0, red: 0, cs: 0 });
 
 // ---------------------------------------------------------------- entities
-const P = id => S.players[id];
-const C = k => S.clubs[k];
+const P = id => S.players[id] || TEMPP[id];
+const C = k => S.clubs[k] || TEMPC[k] || (LITE[k] ? liteClub(k) : undefined);
 const avail = p => p.injury === 0 && p.susp === 0 && !p.retired;
 const avgR = (p, s) => { s = s || p.season; return s.apps ? s.rsum / s.apps : 0; };
 const pos0 = p => p.positions[0];
@@ -120,6 +120,7 @@ function mkPlayer(name, positions, age, ovr, pot, club) {
     id, name, positions, age, ovr, pot: Math.max(pot, ovr), peak: ovr, club, wage: 0, ce: START + 3,
     morale: ri(62, 78), fitness: 100, injury: 0, injName: "", susp: 0, yc: 0, season: newStats(), career: newStats(),
     log: [], form: [], pers: rc(PERS), promise: null, listed: false, retired: false, scouted: null, joined: S.year, academy: false,
+    cup: { apps: 0, goals: 0 }, u21: false, loan: null, focus: "Balanced", retrain: null, ovrStart: ovr, u21s: { apps: 0, goals: 0 },
   };
   S.players[id] = p;
   return p;
@@ -130,10 +131,12 @@ function mkClub(key, info, div) {
   return {
     key, name: info.name, rep: info.rep, balance: info.budget, wb: 0, baseWb: 0, stadium: info.stadium, cap: info.cap,
     mgr: info.manager, tactic: { f, m, p, t, w, tr: "Balanced" }, div, players: [], fam, conf: 60, target: 10, expRank: 10,
-    lineup: null, titles: [], vac: null,
+    lineup: null, titles: [], cups: [], vac: null,
   };
 }
 function short(c) {
+  if (c.lite) return LITE[c.key].sn;
+  if (EUMETA[c.key]) return EUMETA[c.key].sn;
   return c.name.replace(" & Hove Albion", "").replace(" United", " Utd").replace("Wolverhampton Wanderers", "Wolves")
     .replace("Tottenham Hotspur", "Tottenham").replace("Manchester", "Man").replace("Nottingham", "Nott'm");
 }
@@ -181,7 +184,7 @@ function addXp(skill, amt) {
 // ---------------------------------------------------------------- new game
 function newGame(name, age, bg, sandbox) {
   S = {
-    v: 1, year: START, md: 1, phase: "preseason", players: {}, clubs: {}, nextId: 1, sandbox, mgr: mkManager(name, age, bg),
+    v: 2, year: START, md: 1, phase: "preseason", players: {}, clubs: {}, nextId: 1, sandbox, mgr: mkManager(name, age, bg),
     inbox: [], news: [], offers: [], jobOffers: [], history: [], retiredPool: [], fa: [], staff: {}, staffC: [], shortlist: [],
     scout: 2, settings: { speed: "normal", autoSubs: false }, results: {}, fixtures: [], table: {}, unemployedMds: 0, warned: false,
   };
@@ -193,6 +196,7 @@ function newGame(name, age, bg, sandbox) {
     const bill = sum(c.players.map(id => P(id).wage));
     c.wb = Math.floor(bill * 1.08); c.baseWb = c.wb;
   }
+  loadEuropeClubs();
   for (let i = 0; i < 30; i++) {
     const age = ri(23, 33), ovr = ri(62, 74);
     const p = mkPlayer(randName(), [rc(POS)], age, ovr, ovr + (age < 26 ? 2 : 0), null);
@@ -253,6 +257,7 @@ const plClubs = () => Object.keys(S.clubs).filter(k => C(k).div === "PL");
 const myClub = () => S.mgr.club ? C(S.mgr.club) : null;
 const squad = k => C(k).players.map(P);
 function strength(k) {
+  if (!S.clubs[k] && LITE[k]) return LITE[k].str;
   const top = squad(k).filter(avail).map(p => p.ovr).sort((a, b) => b - a).slice(0, 16);
   return top.length ? sum(top) / top.length : 0;
 }
@@ -263,9 +268,12 @@ function windowName() {
   return S.md < 20 ? "Window closed - January opens on Matchday 20" : "Window closed - reopens in pre-season";
 }
 function wageBill(k) {
-  let b = sum(C(k).players.map(id => P(id).wage));
-  if (k === S.mgr.club) b += sum(Object.values(S.staff).map(s => s.wage));
-  return b;
+  let b = sum(C(k).players.map(id => { const p = P(id); return p.loan ? p.wage * p.loan.pct : p.wage; }));
+  if (k === S.mgr.club) {
+    b += sum(Object.values(S.staff).map(s => s.wage));
+    b += sum(loanedOut(k).map(p => p.wage * (1 - p.loan.pct)));
+  }
+  return Math.round(b);
 }
 const staffR = role => S.staff[role] ? S.staff[role].rating : 8;
 const aiSkill = c => clamp(8 + c.rep / 12, 8, 17);
@@ -319,6 +327,7 @@ function newSeasonSetup(first) {
   S.mgr.swdl = [0, 0, 0];
   if (S.mgr.club) S.mgr.conf = clamp(S.mgr.conf + 10, 45, 80);
   refreshStaffC();
+  seasonComps(S.year === START ? { ucl: UCL_2026, uel: UEL_2026 } : (S.nextEuro || null));
 }
 
 // ---------------------------------------------------------------- jobs
@@ -386,7 +395,7 @@ function benchFrom(rest) {
 function autoLineup(k, f) {
   const c = C(k); f = f || c.tactic.f;
   const slots = slotsOf(f);
-  const av = squad(k).filter(avail);
+  const av = squad(k).filter(p => avail(p) && !(p.u21 && k === S.mgr.club));
   const order = slots.map((s, i) => i).sort((a, b) => SLOT_ORDER.indexOf(slots[a]) - SLOT_ORDER.indexOf(slots[b]));
   const chosen = slots.map(() => null), used = new Set();
   for (const i of order) {
@@ -405,19 +414,19 @@ function userLineup() {
   const [auto] = autoLineup(c.key);
   if (!c.lineup || c.lineup.length !== auto.length) return autoLineup(c.key);
   const slots = slotsOf(c.tactic.f);
-  const chosen = c.lineup.map((id, i, a) => (id && c.players.includes(id) && avail(P(id)) && a.indexOf(id) === i) ? id : null);
+  const chosen = c.lineup.map((id, i, a) => (id && c.players.includes(id) && avail(P(id)) && !P(id).u21 && a.indexOf(id) === i) ? id : null);
   const used = new Set(chosen.filter(Boolean));
   chosen.forEach((id, i) => {
     if (id) return;
     let best = null, bv = -1;
     for (const p of squad(c.key)) {
-      if (!avail(p) || used.has(p.id)) continue;
+      if (!avail(p) || p.u21 || used.has(p.id)) continue;
       const v = p.ovr * posFit(p.positions, slots[i]);
       if (v > bv) { best = p; bv = v; }
     }
     if (best) { chosen[i] = best.id; used.add(best.id); }
   });
-  return [chosen, benchFrom(squad(c.key).filter(p => avail(p) && !used.has(p.id)))];
+  return [chosen, benchFrom(squad(c.key).filter(p => avail(p) && !p.u21 && !used.has(p.id)))];
 }
 function aiTactic(k, opp) {
   const t = Object.assign({}, C(k).tactic);
@@ -479,7 +488,7 @@ function newMatch(h, a) {
 function compute(m) {
   const [h, a] = m.sides;
   const [ah, mh, dh] = sideStrength(h, m.minute), [aa, ma, da] = sideStrength(a, m.minute);
-  let lh = 1.16 * Math.exp(.054 * (ah - da)), la = .92 * Math.exp(.054 * (aa - dh));
+  let lh = (m.neutral ? 1.04 : 1.16) * Math.exp(.054 * (ah - da)), la = (m.neutral ? 1.04 : .92) * Math.exp(.054 * (aa - dh));
   const poss = clamp(.5 + (mh - ma) * .012 - .03 * h.tactic.t + .03 * a.tactic.t, .28, .72);
   lh *= .85 + .3 * poss; la *= .85 + .3 * (1 - poss);
   const lams = [lh, la];
@@ -531,6 +540,25 @@ function substitute(m, si, outId, inId, quiet) {
     ev(m, "sub", si, outId ? `Substitution for ${cn}: ${P(inId).name} on, ${P(outId).name} off.` : `${P(inId).name} comes on for ${cn} to replace the injured man.`);
   }
   return true;
+}
+function swapPositions(m, si, i, j) {
+  const side = m.sides[si]; const a = side.on[i], b = side.on[j];
+  side.on[i] = [a[0], b[1]]; side.on[j] = [b[0], a[1]]; m.dirty = true;
+  const t = [b[1] ? `${P(b[1]).name} moves to ${a[0]}` : "", a[1] ? `${P(a[1]).name} moves to ${b[0]}` : ""].filter(Boolean).join(", ");
+  ev(m, "sub", si, `Positional change for ${short(C(side.key))}: ${t}.`);
+}
+function changeFormation(m, si, f) {
+  const side = m.sides[si]; const slots = slotsOf(f);
+  const players = side.on.map(x => x[1]).filter(Boolean).map(P);
+  const order = slots.map((s, i) => i).sort((a, b) => SLOT_ORDER.indexOf(slots[a]) - SLOT_ORDER.indexOf(slots[b]));
+  const chosen = slots.map(() => null), used = new Set();
+  for (const i of order) {
+    let best = null, bv = -1;
+    for (const p of players) { if (used.has(p.id)) continue; const v = p.ovr * posFit(p.positions, slots[i]); if (v > bv) { best = p; bv = v; } }
+    if (best) { chosen[i] = best.id; used.add(best.id); }
+  }
+  side.slots = slots; side.on = slots.map((s, i) => [s, chosen[i]]); side.tactic.f = f; m.dirty = true;
+  ev(m, "sub", si, `${short(C(side.key))} switch to a ${f}.`);
 }
 function bestBench(side, slot) {
   let best = null, bv = -1;
@@ -608,12 +636,14 @@ function playUntil(m, end, userSide, autoSubs) {
         if (id) {
           const p = P(id);
           if (side.yel.includes(id)) {
-            side.ratings[id] = R(id) - 1.5; p.season.red++; p.susp = Math.max(p.susp, 1); side.reds++;
-            ev(m, "red", i, `RED CARD! Second yellow for ${p.name} (${short(C(side.key))}).`); removeP(m, side, id);
+            if (rnd() < .3) {
+              side.ratings[id] = R(id) - 1.5; p.season.red++; p.susp = Math.max(p.susp, 1); side.reds++;
+              ev(m, "red", i, `RED CARD! Second yellow for ${p.name} (${short(C(side.key))}).`); removeP(m, side, id);
+            }
           } else { side.yel.push(id); side.ratings[id] = R(id) - .3; ev(m, "yellow", i, `Yellow card: ${p.name} (${short(C(side.key))}).`); }
         }
       }
-      if (rnd() < .0007) {
+      if (rnd() < .00012) {
         const id = pick(side, { CB: 2, DM: 2, CM: 1, LB: 1, RB: 1, ST: 1, GK: .3 });
         if (id) {
           const p = P(id); side.ratings[id] = R(id) - 2; p.season.red++; p.susp = Math.max(p.susp, 3); side.reds++;
@@ -778,8 +808,8 @@ function afterMatchday(played) {
     if (ex.length) msg("Expiring contracts", "These contracts expire this summer:\n" + ex.map(p => `${p.name} (${pos0(p)}, ${p.age})`).join("\n") + "\nRenew them in Contracts or they leave for free.", "contract");
   }
   S.scout = 1 + Math.floor(staffR("Chief Scout") / 5);
+  if (mc) u21Tick();
   S.md++;
-  if (S.md > 38) S.phase = "ended";
 }
 
 // ---------------------------------------------------------------- board & promises
@@ -814,11 +844,13 @@ function develop(seasonEnd) {
     const c = C(p.club); let gap = p.pot - p.ovr; const age = p.age;
     const af = age <= 20 ? 1.3 : age <= 23 ? 1 : age <= 26 ? .6 : .25;
     const share = S.phase === "season" ? p.season.apps / Math.max(1, S.md - 1) : .5;
-    const pf = share > .5 ? 1.2 : share > .2 ? 1 : (age <= 21 ? .85 : .7);
+    let pf = share > .5 ? 1.2 : share > .2 ? 1 : (age <= 21 ? .85 : .7);
+    if (p.u21 && p.club === mc) pf = 1.15;
     let cf;
     if (p.club === mc) {
       cf = .85 + staffR("First-Team Coach") * .015;
       if (age <= 21) { cf += S.mgr.skills["Youth Development"] * .015; if (c.tactic.tr === "Youth") cf += .2; }
+      if (p.focus === "Fast-track") cf += .15;
     } else cf = .9 + c.rep * .002;
     for (let n = seasonEnd ? 3 : 1; n > 0; n--) {
       if (gap > 0 && rnd() < clamp(gap * .04 * af * pf * cf, 0, .9)) { p.ovr++; gap--; }
@@ -830,10 +862,13 @@ function develop(seasonEnd) {
 }
 
 // ---------------------------------------------------------------- transfers
+let KEYC = null;
 function isKey(p) {
   if (!p.club) return false;
-  const top = squad(p.club).sort((a, b) => b.ovr - a.ovr).slice(0, 11);
-  return top.includes(p);
+  if (KEYC && KEYC[p.club]) return KEYC[p.club].has(p.id);
+  const top = new Set(squad(p.club).sort((a, b) => b.ovr - a.ovr).slice(0, 11).map(x => x.id));
+  if (KEYC) KEYC[p.club] = top;
+  return top.has(p.id);
 }
 function askingPrice(p, buyer) {
   if (!p.club) return 0;
@@ -848,6 +883,7 @@ function askingPrice(p, buyer) {
 }
 function submitBid(id, fee) {
   const p = P(id), ask = askingPrice(p, S.mgr.club);
+  if (p.loan) return ["reject", `${p.name} is on loan at ${C(p.club).name} from ${C(p.loan.from).name}. Try again when he returns.`];
   if (C(p.club).players.length <= 18) return ["reject", `${C(p.club).name} cannot afford to lose any more players.`];
   if (fee >= ask) return ["accept", fee];
   if (fee >= ask * .85) return ["counter", r1(ask)];
@@ -909,7 +945,8 @@ function completeTransfer(p, buyer, fee, wage, years, role, quiet) {
     if (sc.lineup && sc.lineup.includes(p.id)) sc.lineup = null;
   } else S.fa = S.fa.filter(x => x !== p.id);
   const b = C(buyer); b.balance -= fee; b.players.push(p.id);
-  Object.assign(p, { club: buyer, wage, ce: S.year + years, listed: false, promise: buyer === S.mgr.club ? role : null, joined: S.year, yc: 0 });
+  if (KEYC) { delete KEYC[buyer]; if (seller) delete KEYC[seller]; }
+  Object.assign(p, { club: buyer, wage, ce: S.year + years, listed: false, promise: buyer === S.mgr.club ? role : null, joined: S.year, yc: 0, u21: false, loan: null, retrain: null });
   p.morale = clamp(p.morale + 10, 0, 100);
   S.shortlist = S.shortlist.filter(x => x !== p.id);
   if (!quiet) news(`TRANSFER: ${p.name} joins ${b.name} from ${seller ? C(seller).name : "free agency"} for ${fee > 0 ? money(fee) : "a free transfer"}.`);
@@ -924,7 +961,7 @@ function releasePlayer(p) {
   news(`${p.name} has been released by ${c.name}.`);
   return cost;
 }
-function aiTransfers(chance) { for (const k of plClubs()) if (k !== S.mgr.club && rnd() < chance) aiBuy(k); }
+function aiTransfers(chance) { KEYC = {}; for (const k of plClubs()) if (k !== S.mgr.club && rnd() < chance) aiBuy(k); KEYC = null; }
 function aiBuy(k) {
   const mc = S.mgr.club, c = C(k);
   const [lineup] = autoLineup(k); const slots = slotsOf(c.tactic.f);
@@ -933,7 +970,7 @@ function aiBuy(k) {
   if (!weak) return false;
   const cands = [];
   for (const p of Object.values(S.players)) {
-    if (p.retired || p.club === k || p.club === mc || p.age > 32) continue;
+    if (p.retired || p.loan || p.club === k || p.club === mc || p.age > 32) continue;
     if (!p.positions.includes(weak) || p.ovr < wv + 4 || c.rep < p.ovr - 8) continue;
     if (p.club && C(p.club).players.length <= 20) continue;
     if (p.club && C(p.club).rep > c.rep + 4 && isKey(p)) continue;
@@ -951,12 +988,17 @@ function aiBuy(k) {
   }
   return true;
 }
-function aiRebuild() { for (const k of Object.keys(S.clubs)) { if (k === S.mgr.club) continue; for (let i = 0; i < 5; i++) if (rnd() < .75) aiBuy(k); } }
+function aiRebuild() {
+  KEYC = {};
+  for (const k of Object.keys(S.clubs)) { if (k === S.mgr.club) continue; const n = isForeign(C(k)) ? 2 : 5; for (let i = 0; i < n; i++) if (rnd() < .75) aiBuy(k); }
+  KEYC = null;
+}
 function aiBids() {
   const mc = S.mgr.club, sq = squad(mc);
   if (sq.length <= 16) return;
-  const targets = sq.filter(p => p.listed);
-  if (rnd() < .25) targets.push(rc(sq.slice().sort((a, b) => value(b) - value(a)).slice(0, 10)));
+  const own = sq.filter(p => !p.loan);
+  const targets = own.filter(p => p.listed);
+  if (rnd() < .25 && own.length) targets.push(rc(own.slice().sort((a, b) => value(b) - value(a)).slice(0, 10)));
   for (const p of targets) {
     if (S.offers.some(o => o.pid === p.id) || rnd() > (p.listed ? .55 : .5)) continue;
     const v = value(p);
@@ -1079,6 +1121,8 @@ function endSeason() {
     const pos = positionOf(m.club), c = myClub(), diff = c.target - pos, row = S.table[m.club];
     const rec = { year: seasonLabel(S.year), club: c.name, pos, target: c.target, w: row.w, d: row.d, l: row.l, gf: row.gf, ga: row.ga, pts: row.pts, honours: [] };
     if (pos === 1) { rec.honours.push("Premier League Champions"); m.trophies.push(`Premier League ${seasonLabel(S.year)} (${c.name})`); }
+    if (S.fac && S.fac.winner === m.club) rec.honours.push("FA Cup");
+    for (const ck of ["ucl", "uel"]) if (S.eu && S.eu[ck] && S.eu[ck].winner === m.club) rec.honours.push(EU_NAME[ck]);
     if (bk === m.club) { rec.honours.push("Manager of the Season"); m.awards.push(`Manager of the Season ${seasonLabel(S.year)}`); }
     m.career.push(rec);
     let rg = diff + (pos === 1 ? 10 : 0) + (pos <= 4 ? 3 : 0);
@@ -1089,6 +1133,9 @@ function endSeason() {
     sm.user = { pos, target: c.target, rep: rg, pts, club: c.name };
     if (pos >= 18) sm.user.relegated = true; else if (m.conf < 20 && !S.sandbox) sm.user.sacked = true;
   }
+  S.nextEuro = computeQualifiers(table);
+  foreignNews();
+  sm.euro = { ucl: S.eu && S.eu.ucl && S.eu.ucl.winner, uel: S.eu && S.eu.uel && S.eu.uel.winner, fac: S.fac && S.fac.winner };
   const releg = table.slice(-3).map(r => r[0]);
   const pool = Object.keys(S.clubs).filter(k => C(k).div === "CH").sort((a, b) => (strength(b) + ru(0, 6)) - (strength(a) + ru(0, 6)));
   const promoted = pool.slice(0, 3);
@@ -1114,6 +1161,7 @@ function endSeason() {
     }
   });
   Object.values(S.clubs).filter(c => c.div === "CH").forEach(c => { c.balance = c.balance * .6 + 10; if (!c.mgr) c.mgr = rc(MGRPOOL); });
+  Object.values(S.clubs).filter(isForeign).forEach(c => { c.balance = c.balance * .5 + 12 * Math.exp(.045 * (c.rep - 60)); });
   const retFormer = [];
   for (const p of Object.values(S.players)) {
     if (p.retired) continue;
@@ -1137,6 +1185,8 @@ function endSeason() {
     p.morale = clamp(p.morale + (65 - p.morale) * .5, 0, 100);
   }
   sm.retiredFormer = retFormer;
+  promoteAgedU21();
+  returnLoans();
   const leaving = [], nxt = S.year + 1;
   for (const [k, c] of Object.entries(S.clubs)) {
     for (const id of c.players.slice()) {
@@ -1152,15 +1202,15 @@ function endSeason() {
     if (k === m.club) {
       const q = staffR("Youth Coach") + Math.floor(m.skills["Youth Development"] / 2);
       const n = 3 + Math.floor(staffR("Youth Coach") / 6);
-      const intake = []; for (let i = 0; i < n; i++) intake.push(genYouth(c, null, q - 10));
+      const intake = []; for (let i = 0; i < n; i++) { const y = genYouth(c, null, q - 10); y.u21 = true; intake.push(y); }
       sm.youth = intake.map(p => [p.name, pos0(p), p.ovr, p.pot]);
       msg("Youth intake", "Your academy has produced new prospects:\n" + intake.map(p => `${p.name} (${pos0(p)}) OVR ${p.ovr} POT ${p.pot}`).join("\n"), "squad");
-    } else { genYouth(c, null, Math.floor(c.rep / 10) - 6); genYouth(c, null, Math.floor(c.rep / 10) - 6); }
+    } else { genYouth(c, null, Math.floor(c.rep / 10) - 6); if (!isForeign(c)) genYouth(c, null, Math.floor(c.rep / 10) - 6); }
     while (c.players.length > 32) {
       const w = squad(k).reduce((a, b) => (b.ovr + b.pot * .3) < (a.ovr + a.pot * .3) ? b : a);
       c.players = c.players.filter(x => x !== w.id); w.club = null; S.fa.push(w.id);
     }
-    topUp(c);
+    if (isForeign(c)) topUpForeign(c); else topUp(c);
   }
   S.fa = S.fa.filter(id => !P(id).retired);
   if (S.fa.length > 80) {

@@ -1,0 +1,19 @@
+PREMIER MANAGER 26/27 - UPDATE 2
+
+FILES TO UPLOAD (7)
+index.html, sw.js, data.js, data_eu.js, engine.js, comps.js, ui.js
+
+HOW
+1. In the Files app, tap the zip to unzip it.
+2. In your GitHub repository: Add file > Upload files > choose your files
+   > Browse > open the "premier-manager-update" folder > Select > tick the
+   7 files above > Open > Commit changes.
+   Files with the same name replace the old ones. Two are new (data_eu.js,
+   comps.js). Leave the icons and manifest as they are.
+3. Wait a minute or two. Open the game from your Home Screen, close it fully
+   (swipe it away), then open it again. The second launch loads the update.
+
+YOUR SAVE
+Your current career moves into career slot 1 automatically the first time
+the new version opens. Copy a backup code first if you want to be safe
+(More > Save & backup).
