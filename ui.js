@@ -82,6 +82,7 @@ async function openSlot(n) {
   if (!st) { toast("That save couldn't be loaded."); startScreen(); return; }
   migrate(st); Object.values(S.players).forEach(playerDefaults); Object.values(S.clubs).forEach(c => { if (!c.cups) c.cups = []; });
   slot = n; live = null; view = "home"; tab = {};
+  refreshStaffC();
   await save(true);
   render();
 }
@@ -355,7 +356,7 @@ VIEWS.home = () => {
   }
   const ur = S.inbox.filter(x => !x.read).slice(0, 3);
   return top +
-    (S.jobOffers.length ? `<div class="card" style="border-color:var(--acc)"><b>★ ${S.jobOffers.length} job offer${S.jobOffers.length > 1 ? "s" : ""} waiting</b> <button class="btn" style="float:right;min-height:36px" data-a="go" data-v="jobs">View</button></div>` : "") +
+    (S.jobOffers.length ? `<div class="card" style="border-color:var(--acc)"><b>★ Job offer${S.jobOffers.length > 1 ? "s" : ""}: ${S.jobOffers.map(k => esc(C(k).name)).join(", ")}</b><div class="row2" style="margin-top:10px"><button class="btn pri" data-a="go" data-v="jobs">View</button><button class="btn" data-a="declineAll">Decline ${S.jobOffers.length > 1 ? "all" : ""}</button></div></div>` : "") +
     (ur.length ? `<div class="card"><h3>New messages</h3><div class="list">${ur.map(x => `<button class="li" data-a="openMsg" data-v="${S.inbox.indexOf(x)}"><span class="main"><span class="nm">${esc(x.title)}</span><span class="sub">${esc(x.when)}</span></span></button>`).join("")}</div></div>` : "") +
     (S.phase !== "preseason" ? `<div class="card"><h3>Table</h3>${miniTable()}<div class="row2" style="margin-top:10px"><button class="btn" data-a="go" data-v="table">Full table</button><button class="btn" data-a="go" data-v="cups">Cups & Europe</button></div></div>` : "") +
     `<div class="card"><h3>News</h3>${S.news.slice(0, 5).map(n => `<p class="small" style="margin:6px 0">${esc(n)}</p>`).join("") || `<p class="muted small">Nothing yet.</p>`}</div>`;
@@ -589,7 +590,7 @@ function seasonEnd() {
     <div class="card"><h3>Trophies</h3><div class="kv"><div>Premier League</div><div><b>${esc(C(sm.champion).name)}</b></div>
       ${e.fac ? `<div>FA Cup</div><div><b>${esc(C(e.fac).name)}</b></div>` : ""}${e.ucl ? `<div>Champions League</div><div><b>${esc(C(e.ucl).name)}</b></div>` : ""}${e.uel ? `<div>Europa League</div><div><b>${esc(C(e.uel).name)}</b></div>` : ""}
       ${S.foreign ? ["ESP", "ITA", "GER", "FRA"].map(lg => `<div>${LEAGUE_NAMES[lg]}</div><div>${esc(C(S.foreign[lg][0]).name)}</div>`).join("") : ""}</div></div>
-    <div class="card"><h3>Final table</h3><table class="t"><tr><th class="l">#</th><th class="l">Club</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr>${sm.table.map(([k, r], i) => `<tr class="${u && C(k).name === u.club ? "me" : ""}"><td class="l">${i + 1}</td><td class="l ${i >= 17 ? "bad" : i < 4 ? "good" : ""}">${esc(shortName(k))}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf - r.ga}</td><td><b>${r.pts}</b></td></tr>`).join("")}</table></div>
+    ${sm.deduction ? `<div class="card" style="border-color:var(--bad)"><p><b>Manchester City were deducted 90 points</b> after the sanctions hearing over the 115 financial charges, and are relegated.</p><p class="small muted">Game scenario: in real life City were found guilty in September 2026, but the sanctions haven't been decided and City are appealing.</p></div>` : ""}<div class="card"><h3>Final table</h3><table class="t"><tr><th class="l">#</th><th class="l">Club</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr>${sm.table.map(([k, r], i) => `<tr class="${u && C(k).name === u.club ? "me" : ""}"><td class="l">${i + 1}</td><td class="l ${i >= 17 ? "bad" : i < 4 ? "good" : ""}">${esc(shortName(k))}</td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf - r.ga}</td><td><b>${r.pts}</b>${r.ded ? ` <span class="small bad">(−${r.ded})</span>` : ""}</td></tr>`).join("")}</table></div>
     <div class="card"><h3>Awards</h3><div class="kv">${Object.entries(sm.awards).map(([k, [n, c, note]]) => `<div>${esc(k)}</div><div><b>${esc(n)}</b><br><span class="small muted">${esc(c)} · ${esc(note)}</span></div>`).join("")}</div></div>
     <div class="card"><p class="bad"><b>Relegated:</b> ${sm.relegated.map(k => esc(C(k).name)).join(", ")}</p><p class="good"><b>Promoted:</b> ${sm.promoted.map(k => esc(C(k).name)).join(", ")}</p>
       ${sm.leftFree && sm.leftFree.length ? `<p class="warn small"><b>Left on free transfers:</b> ${sm.leftFree.map(esc).join(", ")}</p>` : ""}
@@ -967,7 +968,7 @@ VIEWS.jobs = () => {
   const offers = S.jobOffers.filter(k => !C(k).mgr && C(k).div === "PL"); S.jobOffers = offers;
   const vac = (S.sandbox ? plClubs().filter(k => k !== S.mgr.club).sort((a, b) => C(b).rep - C(a).rep) : vacancies()).filter(k => !offers.includes(k));
   return `<p class="small muted">Your reputation: ${Math.round(S.mgr.rep)} (${repLabel(S.mgr.rep)})</p>
-  ${offers.length ? `<div class="card" style="border-color:var(--acc)"><h3>Job offers</h3><div class="list">${offers.map(k => `<button class="li" data-a="jobOffer" data-v="${k}">${crest(k)}<span class="main"><span class="nm">${esc(C(k).name)}</span><span class="sub">Rep ${C(k).rep}${S.phase === "season" ? ` · ${positionOf(k)}${ordinal(positionOf(k))} in table` : ""}</span></span></button>`).join("")}</div></div>` : ""}
+  ${offers.length ? `<div class="card" style="border-color:var(--acc)"><h3>Job offers</h3><p class="small muted">Tap an offer to talk to the club or decline it.</p><div class="list">${offers.map(k => `<button class="li" data-a="jobOffer" data-v="${k}">${crest(k)}<span class="main"><span class="nm">${esc(C(k).name)}</span><span class="sub">Rep ${C(k).rep}${S.phase === "season" ? ` · ${positionOf(k)}${ordinal(positionOf(k))} in table` : ""}</span></span></button>`).join("")}</div></div>` : ""}
   <div class="card"><h3>${S.sandbox ? "Sandbox: take over any club" : "Vacancies"}</h3><div class="list">${vac.map(k => `<button class="li" data-a="apply" data-v="${k}">${crest(k)}<span class="main"><span class="nm">${esc(C(k).name)}</span><span class="sub">Rep ${C(k).rep} · interview chance ${pct(interviewChance(k))}</span></span><span class="pill">Apply</span></button>`).join("") || "<p class='muted'>No vacancies right now. Managers get sacked as the season goes on.</p>"}</div></div>
   ${S.mgr.club ? `<button class="btn dang block" data-a="resign">Resign from ${esc(myClub().name)}</button>` : ""}`;
 };
@@ -1058,7 +1059,11 @@ const A = {
     if (ok) { S.staff[s.role] = s; toast(`${s.name} joins as ${s.role}!`); } else toast(`${s.name} turns the job down.`);
     render();
   },
-  jobOffer: async v => { if (await clubPreview(v) && await contractTalks(v)) go("home"); },
+  jobOffer: async v => {
+    const j = await choose(`Offer from ${C(v).name}`, [{ label: "Talk to them", sub: "See the club and their contract offer" }, { label: "Decline the offer", sub: `Stay at ${myClub() ? myClub().name : "your current position"}. They won't ask again for this vacancy.` }]);
+    if (j === 0) { if (await clubPreview(v) && await contractTalks(v)) go("home"); }
+    else if (j === 1) { declineOffer(v); toast(`You turned down ${C(v).name}.`); save(true); render(); }
+  },
   apply: async v => {
     const key = `${S.year}-${S.md}`; S.applied = S.applied || {};
     if (S.applied[v] === key) { toast("You've already applied this week."); return; }
@@ -1066,6 +1071,7 @@ const A = {
     if (S.sandbox || rnd() < interviewChance(v)) { toast(`Interview success! ${C(v).name} want you.`); if (await clubPreview(v) && await contractTalks(v)) go("home"); }
     else { toast(`${C(v).name} have chosen other candidates.`); render(); }
   },
+  declineAll: async () => { const n = S.jobOffers.slice(); n.forEach(k => declineOffer(k)); toast(`Declined ${n.length} offer${n.length > 1 ? "s" : ""}. You're staying put.`); await save(true); render(); },
   resign: async () => { if (await confirmBox("Resign?", "<p>You'll be out of work until another club hires you.</p>", "Resign")) { leaveClub(false); go("home"); } },
   speed: v => { S.settings.speed = v; render(); },
   autosubs: v => { S.settings.autoSubs = v === "1"; render(); },

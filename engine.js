@@ -364,21 +364,29 @@ function leaveClub(sacked) {
 }
 const vacancies = () => plClubs().filter(k => C(k).mgr === null && k !== S.mgr.club);
 function interviewChance(k) { return S.sandbox ? 1 : clamp((S.mgr.rep - C(k).rep + 22) / 30, .03, .97); }
+function declineOffer(k) {
+  S.jobOffers = S.jobOffers.filter(o => o !== k);
+  (S.declined = S.declined || []).push(k);
+  const c = C(k); if (S.phase !== "season") c.vac = -99; else c.vac = Math.min(c.vac != null ? c.vac : S.md, S.md - 2);
+  news(`${S.mgr.name} turns down ${c.name}.`);
+  fillVacancies(false);
+}
 function fillVacancies(force) {
   for (const k of vacancies()) {
     const c = C(k);
     let waited;
     if (S.phase === "season") waited = S.md - (c.vac != null ? c.vac : S.md);
-    else waited = S.jobOffers.includes(k) ? 0 : 99;
+    else waited = S.jobOffers.includes(k) && !(S.declined || []).includes(k) ? 0 : 99;
     if (force || waited >= 3) {
       c.mgr = rc(MGRPOOL); c.conf = 60; c.vac = null;
       news(`${c.name} appoint ${c.mgr} as their new manager.`);
       S.jobOffers = S.jobOffers.filter(o => o !== k);
+      S.declined = (S.declined || []).filter(o => o !== k);
     }
   }
 }
 function offerJob(k) {
-  if (S.jobOffers.includes(k) || k === S.mgr.club) return;
+  if (S.jobOffers.includes(k) || k === S.mgr.club || (S.declined || []).includes(k)) return;
   S.jobOffers.push(k);
   msg("Job offer!", `${C(k).name} have approached you about their vacant manager's job. Open the Job centre to respond.`, "job");
 }
@@ -1044,7 +1052,7 @@ function renew(p, wage, years, role) {
 function refreshStaffC() {
   const c = [];
   STAFF_ROLES.forEach(r => { for (let i = 0; i < 3; i++) c.push(mkStaff(randName(), r, ri(5, 16))); });
-  const ret = S.retiredPool.map(P).filter(Boolean).sort((a, b) => (isFormer(b.id) - isFormer(a.id)) || b.peak - a.peak);
+  const ret = S.retiredPool.map(P).filter(p => p && S.year - (p.retiredYear != null ? p.retiredYear : S.year) >= 2).sort((a, b) => (isFormer(b.id) - isFormer(a.id)) || b.peak - a.peak);
   ret.slice(0, 8).forEach(p => {
     const f = isFormer(p.id);
     c.push(mkStaff(p.name, rc(STAFF_ROLES), clamp(Math.floor((p.peak - 60) / 2.2) + ri(0, 3) + (f ? 2 : 0), 5, 19), f));
@@ -1090,12 +1098,19 @@ function unsolicited() {
 function retire(p, quiet) {
   if (p.club) { const c = C(p.club); c.players = c.players.filter(x => x !== p.id); if (c.lineup && c.lineup.includes(p.id)) c.lineup = null; }
   S.fa = S.fa.filter(x => x !== p.id);
-  p.club = null; p.retired = true;
+  p.club = null; p.retired = true; p.retiredYear = S.year;
   if (p.peak >= 74) S.retiredPool.push(p.id);
   if (!quiet && p.peak >= 80) news(`${p.name} announces retirement at ${p.age}.`);
 }
 function endSeason() {
   const sm = { year: S.year };
+  if (S.year === START && S.table.MCI && !S.cityPunished) {
+    S.cityPunished = true;
+    S.table.MCI.pts -= 90; S.table.MCI.ded = 90;
+    sm.deduction = { club: "MCI", pts: 90 };
+    news("Manchester City are deducted 90 points after the sanctions hearing over the 115 charges.");
+    msg("Manchester City deducted 90 points", "Following September's guilty verdict on 114 of the 115 charges of breaching the Premier League's financial rules, the independent commission's sanctions hearing has handed Manchester City a 90-point deduction for 2026/27. The deduction is applied to the final table, which sends City down to the Championship.\n\n(Game scenario: in real life the sanctions have not yet been decided and City are appealing.)", "board");
+  }
   const table = sortedTable();
   const champ = table[0][0];
   sm.table = table.map(([k, v]) => [k, JSON.parse(JSON.stringify(v))]); sm.champion = champ;

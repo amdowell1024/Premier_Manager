@@ -1,5 +1,5 @@
 /* Offline support. Network first (so updates arrive straight away), cache as fallback when offline. */
-const CACHE = "pm2627-v2";
+const CACHE = "pm2627-v3";
 const SHELL = ["./", "index.html", "data.js", "data_eu.js", "engine.js", "comps.js", "ui.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => {

@@ -501,6 +501,7 @@ function playerDefaults(p) {
   if (p.retrain === undefined) p.retrain = null;
   if (p.ovrStart == null) p.ovrStart = p.ovr;
   if (!p.u21s) p.u21s = { apps: 0, goals: 0 };
+  if (p.retired && p.retiredYear == null) p.retiredYear = S.year;
 }
 function migrate(st) {
   S = st;
